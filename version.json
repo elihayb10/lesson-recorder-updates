@@ -1,11 +1,11 @@
 {
-    "version":  "1.2.1",
+    "version":  "1.2.2",
     "min_installer":  "1.1.0",
-    "notes":  "עיצוב חדש לחלון, ומספר הגרסה מופיע תמיד בפינה העליונה.",
+    "notes":  "חדש: דף סיכום ללמידה עם כרטיסיות, שאלות חזרה וקפיצה לתמליל, תצוגה חיה בעיצוב חדש, וקריאת מצגות מתיקיית הקורס.",
     "files":  {
-                  "lesson_core.py":  "6e85761d87a100304aec6aec0634ae15449a7b60d3840885303dedb4e126b774",
-                  "lesson_recorder.pyw":  "0216beb8221e8a953e6da5feecf157b2fd77ec6802ea5aebdbb2905d0cca3f5f",
-                  "live_view.html":  "e214a9c032e7de6825f949bd8582141029dac60415ada5ebaefe689a5cabe358"
+                  "lesson_core.py":  "2667d813ad374aaee4e71bacea72d4025c9849bc38867ba1918bee9c4efa8465",
+                  "lesson_recorder.pyw":  "967405a8f49a78427b61e061c5dcc697c79c590a52565c73a99bfc1c73cb6aac",
+                  "live_view.html":  "e2c198c08afe11105904f59a556795eab0229028ace37a333d2906e619494678"
               },
-    "published":  "2026-11-30T19:00:56"
+    "published":  "2026-11-30T19:23:55"
 }

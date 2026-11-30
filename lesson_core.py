@@ -6,7 +6,7 @@
 כל כמה דקות Claude מתקן את התמליל לפי חומר הקורס ומעדכן סיכום חי עם הצלבות לחומר
 (תצוגה חיה בדפדפן). בסוף – תמליל מלא וסיכום סופי. ההקלטה עצמה לא נשמרת.
 
-התוצרים נשמרים בתיקיית הקורס:  <סמסטר>\\<קורס>\\זום\\<תאריך - נושא>\\
+התוצרים נשמרים בתיקיית הקורס:  <תיקייה ראשית>\\<קורס>\\הקלטות זום\\<תאריך - נושא>\\  (אצל אליחי: \\זום\\)
     סיכום.docx, סיכום.md, תמליל.txt
 קבצי עבודה זמניים: %LOCALAPPDATA%\\lesson-recorder\\<מזהה>\\ (נמחקים אחרי סיכום מוצלח).
 """
@@ -161,11 +161,36 @@ def fmt_t(sec):
 
 
 DATE_DIR = re.compile(r'^\d{4}-\d{2}-\d{2}')   # תיקיית שיעור מתחילה בתאריך
+LESSONS_NEW = 'הקלטות זום'
+SKIP_FILES = {'claude.md', 'agents.md', 'readme.md'}   # קובצי הוראות, לא חומר קורס
+
+
+def skip_dir(d):
+    """תיקיות שלא קוראים כחומר קורס: תיקיות ההקלטות והשיעורים, ותיקיות מוסתרות."""
+    return d in ('זום', LESSONS_NEW) or d.startswith(('.', '_')) or bool(DATE_DIR.match(d))
+
+
+def pptx_text(p):
+    """הטקסט של מצגת PowerPoint, שקופית אחרי שקופית (בלי ספרייה נוספת: pptx הוא zip של XML)."""
+    import zipfile, html as _h
+    out = []
+    with zipfile.ZipFile(p) as z:
+        names = [n for n in z.namelist() if re.fullmatch(r'ppt/slides/slide\d+\.xml', n)]
+        for n in sorted(names, key=lambda x: int(re.search(r'(\d+)', x.rsplit('/', 1)[1]).group(1))):
+            xml = z.read(n).decode('utf-8', 'replace')
+            paras = []
+            for para in xml.split('</a:p>'):
+                t = ''.join(re.findall(r'<a:t>([^<]*)</a:t>', para))
+                if t.strip():
+                    paras.append(_h.unescape(t.strip()))
+            if paras:
+                out.append(f'[שקופית {len(out) + 1}] ' + ' | '.join(paras))
+    return '\n'.join(out)
 
 
 def lessons_sub():
-    """איפה נשמרים השיעורים בתוך תיקיית הקורס: 'זום' (תת-תיקייה) או '' (ישירות בתיקיית הקורס).
-    נקבע בהגדרות. בלי הגדרה: אם כבר יש תת-תיקיות 'זום' – ממשיכים כך; אחרת ישירות בתיקיית הקורס."""
+    """שם התיקייה בתוך תיקיית הקורס שבה נשמרים השיעורים. נקבע בהגדרות ('' = ישירות בתיקיית הקורס).
+    בלי הגדרה: אם כבר יש תת-תיקיות 'זום' – ממשיכים כך; אחרת 'הקלטות זום' (ליד "מצגות וחומרים" וכדומה)."""
     try:
         with open(os.path.join(WORK_ROOT, 'settings.json'), encoding='utf-8') as f:
             st = json.load(f)
@@ -176,7 +201,7 @@ def lessons_sub():
     sem = st.get('semester') or SEMESTER_DIR
     if sem and any(os.path.isdir(os.path.join(sem, c, 'זום')) for c in courses(sem)):
         return 'זום'
-    return ''
+    return LESSONS_NEW
 
 
 def lsub(meta):
@@ -739,11 +764,13 @@ def course_blocks(course_dir, max_bytes=8_000_000, max_files=8):
     import base64
     blocks, texts, total = [], [], 0
     for root, dirs, files in os.walk(course_dir):
-        dirs[:] = [d for d in dirs if d != 'זום' and not d.startswith('.') and not DATE_DIR.match(d)]
+        dirs[:] = [d for d in dirs if not skip_dir(d)]
         for fn in sorted(files):
             p = os.path.join(root, fn)
             ext = fn.lower().rsplit('.', 1)[-1]
             rel = os.path.relpath(p, course_dir)
+            if fn.lower() in SKIP_FILES or fn.startswith(('~$', '_')):
+                continue
             try:
                 if ext == 'pdf':
                     size = os.path.getsize(p)
@@ -757,6 +784,8 @@ def course_blocks(course_dir, max_bytes=8_000_000, max_files=8):
                         import pymupdf
                         with pymupdf.open(p) as doc:
                             texts.append(f'\n\n=== קובץ: {rel} ===\n' + '\n'.join(pg.get_text() for pg in doc)[:20000])
+                elif ext == 'pptx':
+                    texts.append(f'\n\n=== מצגת: {rel} ===\n' + pptx_text(p)[:25000])
                 elif ext == 'docx':
                     from docx import Document
                     texts.append(f'\n\n=== קובץ: {rel} ===\n' + '\n'.join(par.text for par in Document(p).paragraphs))
@@ -914,19 +943,23 @@ def run_ai(prompt, cwd, kind='live', tools=None, timeout=900, purpose='', on_cos
 
 
 def course_texts(course_dir, limit=60000):
-    """טקסט מחומרי הקורס (PDF, Word, טקסט) – בשביל Gemini, שאין לו גישה לקבצים."""
+    """טקסט מחומרי הקורס (PDF, Word, מצגות, טקסט), כולל תתי-תיקיות כמו "מצגות וחומרים"."""
     out, total = [], 0
     for root, dirs, files in os.walk(course_dir):
-        dirs[:] = [d for d in dirs if d != 'זום' and not d.startswith('.') and not DATE_DIR.match(d)]
+        dirs[:] = [d for d in dirs if not skip_dir(d)]
         for fn in sorted(files):
             p = os.path.join(root, fn)
             ext = fn.lower().rsplit('.', 1)[-1]
             txt = ''
+            if fn.lower() in SKIP_FILES or fn.startswith(('~$', '_')):
+                continue
             try:
                 if ext == 'pdf':
                     import pymupdf
                     with pymupdf.open(p) as doc:
                         txt = '\n'.join(page.get_text() for page in doc)
+                elif ext == 'pptx':
+                    txt = pptx_text(p)
                 elif ext == 'docx':
                     from docx import Document
                     txt = '\n'.join(par.text for par in Document(p).paragraphs)
@@ -943,7 +976,7 @@ def course_texts(course_dir, limit=60000):
     return ''.join(out)
 
 
-DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקורס "{course}" (סילבוס, מאמרים, ספרים, מצגות). אל תפתח תיקיות של שיעורים מוקלטים: תיקייה בשם "זום" או תיקיות ששמן מתחיל בתאריך.
+DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקורס "{course}" (סילבוס, מאמרים, ספרים, מצגות). החומרים יכולים להיות גם בתתי-תיקיות (למשל "מצגות וחומרים"). אל תפתח תיקיות של שיעורים מוקלטים: "הקלטות זום", "זום" או תיקיות ששמן מתחיל בתאריך.
 קרא את החומרים וכתוב תקציר עבודה. התקציר ישמש בזמן השיעור לשני דברים: לתקן מילים שהתמלול האוטומטי שמע לא נכון, ולהצליב בין מה שהמרצה אומר לבין החומר.
 
 מבנה:
@@ -962,9 +995,9 @@ DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקו�
 def _course_sig(course_dir):
     items = []
     for root, dirs, files in os.walk(course_dir):
-        dirs[:] = [d for d in dirs if d != 'זום' and not d.startswith('.') and not DATE_DIR.match(d)]
+        dirs[:] = [d for d in dirs if not skip_dir(d)]
         for fn in files:
-            if fn.startswith('_מילון'):
+            if fn.startswith(('_', '~$')) or fn.lower() in SKIP_FILES:
                 continue
             p = os.path.join(root, fn)
             try:
@@ -1128,7 +1161,7 @@ ASK_PROMPT = """אתה העוזר הלימודי של {user} ({about}). {he_is} 
 המקורות שלך, לפי סדר העדיפות:
 1. מה שנאמר בשיעור עד עכשיו: התמליל למטה. [?] מסמן מילה לא ברורה, ושורות אפורות בסוף עדיין לא עברו תיקון.
 2. הסיכום החי של השיעור.
-3. חומרי הקורס: התקציר למטה. הקבצים עצמם נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). אם צריך פרט מדויק מהחומר, פתח את הקובץ הרלוונטי. אל תפתח תיקיות של שיעורים מוקלטים (בשם "זום" או ששמן מתחיל בתאריך).
+3. חומרי הקורס: התקציר למטה. הקבצים עצמם נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). אם צריך פרט מדויק מהחומר, פתח את הקובץ הרלוונטי. אל תפתח תיקיות של שיעורים מוקלטים ("הקלטות זום", "זום" או ששמן מתחיל בתאריך).
 
 איך לענות:
 - קצר, ברור וישיר, בעברית. קודם התשובה, אחר כך הסבר קצר אם צריך. עד 150 מילים, אלא אם הוא ביקש הרחבה.
@@ -1176,7 +1209,7 @@ PROMPT = """אתה מסכם שיעור אקדמי עבור {user} ({about}).
 ## הנקודות המרכזיות
 לפי סדר השיעור. כל נקודה: הרעיון, ההסבר שלו במשפט או שניים, וזמן בהקלטה בסוגריים [שש:דד].
 ## מושגים והגדרות
-המושג – ההגדרה כפי שהוסברה בשיעור.
+כל מושג בשורה נפרדת, בדיוק במבנה: - **המושג** – ההגדרה כפי שהוסברה בשיעור [שש:דד]
 ## מה המרצה הדגיש כחשוב
 רק דברים שהמרצה אמר במפורש שהם חשובים, שיופיעו במבחן או בעבודה, או שחזר עליהם כמה פעמים. ציטוט קצר וזמן. אם אין – כתוב "לא הודגש במפורש".
 ## מי השתתף
@@ -1186,6 +1219,9 @@ PROMPT = """אתה מסכם שיעור אקדמי עבור {user} ({about}).
 כל מה שנאמר על מטלות, קריאה לשיעור הבא, מבחנים ותאריכים. אם לא הוזכר – "לא הוזכרו בשיעור".
 ## הצלבה עם חומרי הקורס
 לכל נושא מרכזי בשיעור: איפה הוא מופיע בחומר (מאמר, פרק או נושא בסילבוס), ומה המרצה הוסיף על החומר או אמר אחרת ממנו. רק קשרים אמיתיים.
+## שאלות לחזרה
+5 עד 8 שאלות שבודקות הבנה של השיעור (לא שינון), מהקלה לקשה, לתרגול לפני מבחן. כל שאלה בשורה נפרדת, בדיוק במבנה:
+- **השאלה?** תשובה מלאה בשניים-שלושה משפטים, לפי מה שנאמר בשיעור [שש:דד]
 ## קטעים לא ברורים
 מקומות שהתמליל משובש, עם זמן. אם אין – השמט את הפרק.
 
@@ -1223,6 +1259,7 @@ class Pipeline(threading.Thread):
         self.ok = False
         self.error = None
         self.summary_docx = None
+        self.summary_html = None
         self.lesson_dir = None
         self.gpu = True
         self.ff = find_ffmpeg()
@@ -1642,6 +1679,13 @@ class Pipeline(threading.Thread):
         if changed:
             log(f'retro fixes: {changed}')
 
+    def summary_path(self):
+        """מה לפתוח בסוף: דף הלימוד האינטראקטיבי, ואם אין – ה-Word או התמליל."""
+        for p in (self.summary_html, self.summary_docx):
+            if p and os.path.exists(p):
+                return p
+        return None
+
     # --- סיום ---
 
     def _finalize(self):
@@ -1675,8 +1719,13 @@ class Pipeline(threading.Thread):
         save_meta(work, meta)
 
         if not ai_ready():
-            # מצב תמליל בלבד (בלי Claude): התמליל המלא נשמר, ובסוף נפתח הוא עצמו
+            # מצב תמליל בלבד (בלי בינה מלאכותית): התמליל המלא נשמר, ונפתח דף שמציג אותו
             self.summary_docx = tpath
+            try:
+                self.summary_html = write_summary_html(ldir, meta, f'# {meta["course"]} – שיעור {meta["date"]}\n\n'
+                                                       'נשמר תמליל מלא בלבד, בלי סיכום. אפשר לקרוא אותו בכפתור "התמליל המלא".\n', tpath)
+            except Exception:
+                log('summary html: ' + traceback.format_exc())
             meta['status'] = 'done'
             save_meta(work, meta)
             shutil.rmtree(work, ignore_errors=True)
@@ -1699,12 +1748,16 @@ class Pipeline(threading.Thread):
         docx = os.path.join(ldir, 'סיכום.docx')
         md_to_docx(md, docx)
         self.summary_docx = docx
+        try:
+            self.summary_html = write_summary_html(ldir, meta, md, tpath)
+        except Exception:
+            log('summary html: ' + traceback.format_exc())
         meta['status'] = 'done'
         save_meta(work, meta)
         shutil.rmtree(work, ignore_errors=True)
         self.ok = True
         self.phase = 'done'
-        self.status = 'הסיכום מוכן ונשמר בתיקיית הקורס.'
+        self.status = 'הסיכום מוכן ונשמר בתיקיית הקורס, עם דף לימוד אינטראקטיבי.'
         log(f'done {meta["id"]} -> {ldir}')
 
 
@@ -1797,6 +1850,590 @@ class LiveServer:
             self.httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
         self.url = f'http://127.0.0.1:{self.httpd.server_address[1]}/'
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+
+# ---------- דף סיכום אינטראקטיבי (HTML) ----------
+# קובץ אחד שעומד בפני עצמו: נפתח בכל דפדפן, גם בלי אינטרנט, וגם בטלפון אחרי סנכרון של הדרייב.
+# פרקים עם "הבנתי" ופס התקדמות, כרטיסיות מושגים, שאלות חזרה עם תשובה מוסתרת, משימות לסימון,
+# חיפוש, ולחיצה על שעה שפותחת את התמליל בדיוק ברגע הזה.
+
+def write_summary_html(ldir, meta, md, tpath=None):
+    try:
+        transcript = open(tpath or os.path.join(ldir, 'תמליל.txt'), encoding='utf-8').read()
+    except Exception:
+        transcript = ''
+    data = {'course': meta.get('course', ''), 'date': meta.get('date', ''), 'topic': meta.get('topic', ''),
+            'md': md or '', 'transcript': transcript, 'docx': 'סיכום.docx',
+            'user': (profile() or {}).get('name', '')}
+    js = json.dumps(data, ensure_ascii=False).replace('</', '<\\/').replace('\u2028', ' ').replace('\u2029', ' ')
+    path = os.path.join(ldir, 'סיכום.html')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(SUMMARY_HTML.replace('__DATA__', js, 1))
+    return path
+
+
+def rebuild_summary_html(ldir, course='', date=''):
+    """דף סיכום לשיעור שכבר סוכם (מתוך סיכום.md ותמליל.txt שבתיקייה). לא משנה קבצים קיימים."""
+    md_path = os.path.join(ldir, 'סיכום.md')
+    if not os.path.exists(md_path):
+        return None
+    md = open(md_path, encoding='utf-8').read()
+    name = os.path.basename(ldir)
+    m = DATE_DIR.match(name)
+    meta = {'course': course or os.path.basename(os.path.dirname(os.path.dirname(ldir))),
+            'date': date or (m.group(0) if m else ''), 'topic': name[len(m.group(0)):].strip(' -') if m else ''}
+    return write_summary_html(ldir, meta, md)
+
+
+SUMMARY_HTML = r'''<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>סיכום שיעור</title>
+<style>
+  /* אותה שפה כמו החלון של התוכנה: רקע ערפל, כרטיסים לבנים, אינדיגו לפעולה, ירוק ל"הבנתי", ענבר למה שהמרצה הדגיש */
+  :root { --bg: #EEF0F6; --card: #fff; --ink: #171B2E; --muted: #687086; --line: #E1E4EE; --line2: #C9CEDC;
+    --accent: #4338CA; --accent-h: #3730A3; --accent-soft: #EEF0FF; --ok: #15803D; --ok-soft: #EAF6EE;
+    --amber: #8A5A00; --amber-soft: #FFF6E0; --unsure: #FFF1C2; --fs: 18px; --ease: cubic-bezier(.23, 1, .32, 1); }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 92px; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Segoe UI", system-ui, Arial, sans-serif;
+    font-size: var(--fs); line-height: 1.75; -webkit-tap-highlight-color: transparent; }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+  h1, h2, h3 { text-wrap: balance; }
+
+  .top { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.94); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .bar { display: flex; align-items: center; gap: 12px; padding: 12px 28px; max-width: 1320px; margin: 0 auto; }
+  .ttl { flex: 1; min-width: 0; }
+  .ttl h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ttl div { font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .find { display: flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid transparent; border-radius: 999px; padding: 0 14px;
+    width: 230px; transition: border-color 150ms ease, background-color 150ms ease; }
+  .find:focus-within { border-color: var(--accent); background: #fff; }
+  .find input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; font-size: 14.5px; padding: 8px 0; }
+  .find small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .btn { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; border: 1px solid var(--line); background: #fff;
+    border-radius: 999px; padding: 7px 14px; cursor: pointer; white-space: nowrap; text-decoration: none; color: var(--ink);
+    transition: transform 160ms var(--ease), background-color 150ms ease, border-color 150ms ease; }
+  .btn:active { transform: scale(.97); }
+  .btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (hover: hover) and (pointer: fine) { .btn:hover { border-color: var(--line2); background: #F8F9FC; } .btn.pri:hover { background: var(--accent-h); border-color: var(--accent-h); } }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: #fff; }
+  .seg button { border: 0; background: none; padding: 7px 11px; font-size: 13.5px; cursor: pointer; }
+  .seg button + button { border-inline-start: 1px solid var(--line); }
+  @media (hover: hover) and (pointer: fine) { .seg button:hover { background: #F8F9FC; } }
+  .prog { height: 3px; background: transparent; }
+  .prog i { display: block; height: 100%; width: 0; background: var(--ok); transition: width 500ms var(--ease); }
+
+  .wrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; max-width: 1320px; margin: 0 auto; padding: 28px; }
+  nav.toc { position: sticky; top: 92px; align-self: start; max-height: calc(100vh - 116px); overflow: auto; }
+  .toc .lbl { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 6px; padding-inline-start: 12px; }
+  .toc a { display: flex; align-items: center; gap: 9px; padding: 7px 12px; border-radius: 10px; color: var(--muted); text-decoration: none;
+    font-size: 14.5px; line-height: 1.4; transition: background-color 150ms ease, color 150ms ease; }
+  .toc a.on { background: #fff; color: var(--ink); font-weight: 600; }
+  @media (hover: hover) and (pointer: fine) { .toc a:hover { background: #fff; color: var(--ink); } }
+  .toc .ck { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line2); flex: none; display: grid; place-items: center;
+    transition: background-color 200ms ease, border-color 200ms ease; }
+  .toc a.got .ck { background: var(--ok); border-color: var(--ok); }
+  .toc a.got .ck::after { content: ""; width: 6px; height: 3.5px; border: solid #fff; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg) translate(0, -1px); }
+  .toc .meter { margin: 16px 12px 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+  .toc .meter b { color: var(--ink); }
+
+  main { min-width: 0; max-width: 840px; }
+  .lead { background: var(--ink); color: #fff; border-radius: 22px; padding: 26px 30px 28px; margin-bottom: 18px; }
+  .lead .k { font-size: 13.5px; color: #AEB4CC; font-weight: 600; margin-bottom: 8px; }
+  .lead p { margin: 0 0 6px; font-size: calc(var(--fs) + 3px); line-height: 1.6; }
+  .lead .ts { background: rgba(255,255,255,.14); color: #fff; }
+  .hint { font-size: 14px; color: var(--muted); margin: 0 4px 18px; line-height: 1.6; }
+
+  section.s { background: var(--card); border: 1px solid var(--line); border-radius: 18px; margin-bottom: 14px; transition: border-color 200ms ease; }
+  section.s.got { border-color: #BFE3CB; }
+  .sh { display: flex; align-items: center; gap: 10px; padding: 14px 18px 14px 14px; }
+  .sh h2 { flex: 1; margin: 0; font-size: calc(var(--fs) + 2px); line-height: 1.35; font-weight: 650; cursor: pointer; }
+  .sh h2 .tag { display: inline-block; vertical-align: 3px; margin-inline-start: 8px; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; }
+  .tag.stress { background: var(--amber-soft); color: var(--amber); }
+  .tag.ref { background: var(--accent-soft); color: var(--accent); }
+  .tag.learn { background: var(--ok-soft); color: var(--ok); }
+  .got-btn { font-size: 13.5px; font-weight: 600; color: var(--muted); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: transform 160ms var(--ease), background-color 150ms ease, color 150ms ease, border-color 150ms ease; }
+  .got-btn:active { transform: scale(.96); }
+  .got-btn::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid currentColor; }
+  .got-btn[aria-pressed="true"] { background: var(--ok-soft); color: var(--ok); border-color: #BFE3CB; }
+  .got-btn[aria-pressed="true"]::before { background: var(--ok); border-color: var(--ok); }
+  @media (hover: hover) and (pointer: fine) { .got-btn:hover { border-color: var(--line2); color: var(--ink); } }
+  .fold { width: 34px; height: 34px; border-radius: 50%; border: 0; background: none; cursor: pointer; display: grid; place-items: center; flex: none; color: var(--muted); }
+  @media (hover: hover) and (pointer: fine) { .fold:hover { background: var(--bg); color: var(--ink); } }
+  .fold svg { transition: transform 250ms var(--ease); }
+  section.closed .fold svg { transform: rotate(90deg); }
+  .sbw { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 300ms var(--ease); }
+  section.closed .sbw { grid-template-rows: 0fr; }
+  .sb { overflow: hidden; min-height: 0; }
+  .sbi { padding: 0 22px 20px; }
+
+  .sbi ul, .sbi ol { margin: 4px 0; padding-inline-start: 22px; }
+  .sbi li { margin: 7px 0; }
+  .sbi li::marker { color: #A5ABBE; }
+  .sbi p { margin: 8px 0; }
+  .sbi h3 { font-size: var(--fs); margin: 18px 0 4px; }
+  .sbi blockquote { margin: 10px 0; padding: 4px 16px; border-inline-start: 3px solid var(--line2); color: #3C4257; }
+  .sbi table { border-collapse: collapse; width: 100%; font-size: 15.5px; margin: 8px 0; }
+  .sbi th, .sbi td { border-bottom: 1px solid var(--line); padding: 8px 10px; text-align: start; vertical-align: top; }
+  .sbi th { font-weight: 600; color: var(--muted); font-size: 14px; }
+  .k-stress li::marker { color: var(--amber); }
+  .k-stress .sbi li { background: var(--amber-soft); border-radius: 10px; padding: 6px 12px; list-style: none; margin-inline-start: -22px; }
+  .k-ref .sbi li::marker { color: var(--accent); }
+  .k-unclear .sbi { color: var(--muted); font-size: calc(var(--fs) - 1px); }
+  .k-marks .sbi li::marker { content: "★  "; color: #C98A00; }
+
+  .ts { display: inline-block; direction: ltr; unicode-bidi: isolate; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 999px; padding: 0 8px; line-height: 1.75; vertical-align: 1px;
+    cursor: pointer; margin: 0 2px; transition: background-color 150ms ease; }
+  @media (hover: hover) and (pointer: fine) { .ts:hover { background: #DFE2FF; } }
+  mark.uq { background: var(--unsure); color: inherit; border-radius: 4px; padding: 0 5px; }
+  ::highlight(f) { background-color: #FFE08A; }
+  ::highlight(fc) { background-color: #FFB53D; }
+
+  /* כרטיסיות מושגים */
+  .tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 14px; align-items: center; }
+  .tools span { font-size: 13.5px; color: var(--muted); margin-inline-end: auto; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .card { display: block; width: 100%; height: 168px; padding: 0; border: 0; background: none; cursor: pointer; perspective: 1000px; text-align: start; font: inherit; color: inherit; }
+  .card .in { display: block; position: relative; width: 100%; height: 100%; transition: transform 520ms var(--ease); transform-style: preserve-3d; }
+  .card.flip .in { transform: rotateY(180deg); }
+  .face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; border-radius: 14px; padding: 16px 18px;
+    display: flex; flex-direction: column; overflow: auto; scrollbar-width: thin; }
+  .front { background: var(--accent-soft); border: 1px solid #D9DCFB; justify-content: center; }
+  .front b { font-size: calc(var(--fs) + 1px); line-height: 1.4; font-weight: 650; }
+  .front small { font-size: 12.5px; color: var(--accent); margin-top: 10px; }
+  .back { background: #fff; border: 1px solid var(--line2); transform: rotateY(180deg); font-size: 15.5px; line-height: 1.6; }
+  .back b.t { font-size: 13px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+  .cards.list { display: block; }
+  .cards.list .card { height: auto; width: 100%; perspective: none; cursor: default; display: block; margin-bottom: 10px; }
+  .cards.list .in { transform: none !important; }
+  .cards.list .face { position: static; transform: none; overflow: visible; }
+  .cards.list .front { border-radius: 14px 14px 0 0; padding: 10px 16px; }
+  .cards.list .front small { display: none; }
+  .cards.list .back { border-radius: 0 0 14px 14px; border-top: 0; }
+
+  /* שאלות לחזרה */
+  .qz { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-bottom: 10px; transition: border-color 200ms ease, background-color 200ms ease; }
+  .qz .qq { font-weight: 650; line-height: 1.55; }
+  .qz .ans { display: none; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line2); }
+  .qz.open .ans { display: block; animation: rise 260ms var(--ease); }
+  .qz .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .qz .row .btn { font-size: 13.5px; padding: 5px 12px; }
+  .qz .after { display: none; }
+  .qz.open .after { display: inline-flex; }
+  .qz.open .show { display: none; }
+  .qz.k { border-color: #BFE3CB; background: #FAFDFB; }
+  .qz.r { border-color: #F0D9A8; background: #FFFCF5; }
+  .qz .btn[aria-pressed="true"].kn { background: var(--ok-soft); color: var(--ok); border-color: #BFE3CB; }
+  .qz .btn[aria-pressed="true"].rv { background: var(--amber-soft); color: var(--amber); border-color: #F0D9A8; }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+
+  /* משימות */
+  .task { display: flex; gap: 12px; align-items: flex-start; padding: 8px 10px; margin: 0 -10px; border-radius: 10px; cursor: pointer; }
+  @media (hover: hover) and (pointer: fine) { .task:hover { background: var(--bg); } }
+  .task input { width: 19px; height: 19px; margin-top: 5px; accent-color: var(--ok); flex: none; cursor: pointer; }
+  .task.done span { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line2); }
+
+  /* התמליל: מגירה מהצד */
+  #shade { position: fixed; inset: 0; background: rgba(23, 27, 46, .28); opacity: 0; pointer-events: none; transition: opacity 250ms ease; z-index: 20; }
+  #shade.on { opacity: 1; pointer-events: auto; }
+  aside#tr { position: fixed; top: 0; bottom: 0; left: 0; width: min(560px, 100vw); background: #fff; z-index: 21; display: flex; flex-direction: column;
+    box-shadow: 0 0 40px rgba(23, 27, 46, .18); transform: translateX(-104%); transition: transform 320ms var(--ease); }
+  aside#tr.on { transform: none; }
+  .trh { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .trh h2 { margin: 0; font-size: 17px; flex: none; }
+  .trh .find { width: auto; flex: 1; }
+  .x { width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--bg); cursor: pointer; font-size: 18px; line-height: 1; flex: none; }
+  #tbody { flex: 1; overflow: auto; padding: 14px 22px 40px; overscroll-behavior: contain; }
+  #tbody p { margin: 0 0 12px; padding: 4px 10px; margin-inline: -10px; border-radius: 10px; font-size: calc(var(--fs) - 1px); line-height: 1.75;
+    transition: background-color 600ms ease; }
+  #tbody p.hit { background: var(--unsure); }
+  #tbody .tt { direction: ltr; unicode-bidi: isolate; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-inline-end: 6px; }
+  .who { font-size: 12.5px; font-weight: 600; padding: 1px 9px; border-radius: 999px; margin-inline-end: 6px; white-space: nowrap; background: #E8EBF3; }
+  .who.oth { background: var(--accent-soft); color: var(--accent); }
+  .who.me { background: var(--ok-soft); color: var(--ok); }
+  .empty { color: var(--muted); padding: 30px 0; }
+
+  #toast { position: fixed; bottom: 22px; left: 50%; transform: translate(-50%, 8px); z-index: 30; background: var(--ink); color: #fff;
+    padding: 10px 18px; border-radius: 12px; font-size: 15px; opacity: 0; pointer-events: none; transition: opacity 200ms var(--ease), transform 200ms var(--ease); }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 920px) {
+    .wrap { grid-template-columns: 1fr; padding: 14px 14px 40px; gap: 12px; }
+    nav.toc { position: static; max-height: none; display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+    .toc .lbl, .toc .meter { display: none; }
+    .toc a { flex: none; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 13.5px; }
+    .bar { flex-wrap: wrap; padding: 10px 14px; gap: 8px; }
+    .ttl { flex-basis: 100%; }
+    .find { flex: 1; width: auto; }
+    .hide-s { display: none; }
+    .lead { padding: 20px 20px 22px; border-radius: 18px; }
+    .sbi { padding: 0 16px 16px; }
+    .sh { padding: 12px 12px 12px 10px; }
+    html { scroll-padding-top: 12px; }
+    .top { position: static; }
+    .lead p { font-size: calc(var(--fs) + 1px); }
+    .card { height: 210px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card .in, aside#tr, .sbw, .fold svg, .prog i { transition: none; }
+    .qz.open .ans { animation: none; }
+  }
+  @media print {
+    .top, nav.toc, aside#tr, #shade, .got-btn, .fold, .tools, .qz .row, .hint, #toast { display: none !important; }
+    body { background: #fff; font-size: 12pt; }
+    .wrap { display: block; padding: 0; }
+    main { max-width: none; }
+    .lead { background: none; color: var(--ink); border: 1px solid var(--line); }
+    .lead .k { color: var(--muted); }
+    section.s { border: 0; break-inside: auto; }
+    .sbw { grid-template-rows: 1fr !important; }
+    .qz .ans { display: block !important; }
+    .cards { display: block; }
+    .card { height: auto; width: 100%; display: block; margin-bottom: 8px; }
+    .card .in { transform: none !important; }
+    .face { position: static; transform: none; border: 0; padding: 0; }
+    .front small { display: none; }
+    .ts { background: none; padding: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="bar">
+    <div class="ttl"><h1 id="h1"></h1><div id="sub"></div></div>
+    <label class="find"><input id="find" type="search" placeholder="חיפוש בסיכום…" aria-label="חיפוש בסיכום" autocomplete="off" spellcheck="false"><small id="findn"></small></label>
+    <button class="btn" id="openTr" type="button">התמליל המלא</button>
+    <a class="btn hide-s" id="word" href="#">פתח ב-Word</a>
+    <button class="btn hide-s" type="button" onclick="print()">הדפסה</button>
+    <div class="seg"><button id="minus" type="button" aria-label="טקסט קטן יותר">א-</button><button id="plus" type="button" aria-label="טקסט גדול יותר">א+</button></div>
+  </div>
+  <div class="prog" aria-hidden="true"><i id="prog"></i></div>
+</div>
+<div class="wrap">
+  <nav class="toc" id="toc" aria-label="פרקי הסיכום"></nav>
+  <main id="main"></main>
+</div>
+<div id="shade"></div>
+<aside id="tr" aria-label="התמליל המלא" aria-hidden="true">
+  <div class="trh">
+    <h2>התמליל המלא</h2>
+    <label class="find"><input id="tfind" type="search" placeholder="חיפוש בתמליל…" aria-label="חיפוש בתמליל" autocomplete="off" spellcheck="false"><small id="tfindn"></small></label>
+    <button class="x" id="closeTr" type="button" aria-label="סגירת התמליל">✕</button>
+  </div>
+  <div id="tbody"></div>
+</aside>
+<div id="toast" role="status" aria-live="polite"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById('data').textContent);
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const secs = t => { const [h, m] = t.split(':').map(Number); return h * 3600 + m * 60; };
+const KEY = 'lesson-summary:' + D.course + '|' + D.date + '|' + (D.topic || '');
+let S = {};
+try { S = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
+for (const k of ['got', 'closed', 'tasks', 'quiz']) S[k] = S[k] || {};
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1600); }
+
+// ---- Markdown ----
+function inl(s) {
+  return esc(s)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[(\d\d:\d\d)(?::\d\d)?(?:\s*[–-]\s*(\d\d:\d\d)(?::\d\d)?)?\]/g,
+      (m, a, b) => `<button type="button" class="ts" data-t="${a}" aria-label="לקפוץ ל-${a} בתמליל">${a}${b ? '–' + b : ''}</button>`)
+    .replace(/\[\?\]/g, '<mark class="uq" title="מילה שלא נשמעה טוב">?</mark>');
+}
+function table(rows) {
+  rows = rows.filter(r => !/^\|?[\s:|-]+\|?$/.test(r));
+  const cells = r => r.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  if (!rows.length) return '';
+  return '<table><thead><tr>' + cells(rows[0]).map(c => `<th>${inl(c)}</th>`).join('') + '</tr></thead><tbody>' +
+    rows.slice(1).map(r => '<tr>' + cells(r).map(c => `<td>${inl(c)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
+}
+function blocks(lines) {
+  const out = [], stack = [];
+  const close = lvl => { while (stack.length > lvl) out.push(stack.pop() === 'ol' ? '</ol>' : '</ul>'); };
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i], line = raw.trim();
+    if (!line || /^[-*_]{3,}$/.test(line)) continue;
+    if (line.startsWith('|')) { close(0); const rows = []; while (i < lines.length && lines[i].trim().startsWith('|')) rows.push(lines[i++].trim()); i--; out.push(table(rows)); continue; }
+    const h = line.match(/^#{3,6}\s+(.*)/);
+    if (h) { close(0); out.push(`<h3>${inl(h[1])}</h3>`); continue; }
+    const b = raw.match(/^(\s*)([-*•]|\d+[.)])\s+(.*)/);
+    if (b) {
+      const lvl = Math.min(2, Math.floor(b[1].replace(/\t/g, '  ').length / 2)) + 1, tag = /\d/.test(b[2]) ? 'ol' : 'ul';
+      close(lvl);
+      while (stack.length < lvl) { stack.push(tag); out.push(`<${tag}>`); }
+      out.push(`<li>${inl(b[3])}</li>`); continue;
+    }
+    close(0);
+    if (line.startsWith('>')) { out.push(`<blockquote>${inl(line.replace(/^>\s?/, ''))}</blockquote>`); continue; }
+    out.push(`<p>${inl(line)}</p>`);
+  }
+  close(0);
+  return out.join('');
+}
+function bullets(lines) {          // פריטי הרשימה העליונה; שורות מוזחות מצטרפות לפריט שלפניהן
+  const items = [];
+  for (const raw of lines) {
+    if (!raw.trim()) continue;
+    const b = raw.match(/^(\s*)([-*•]|\d+[.)])\s+(.*)/);
+    if (b && !b[1].length) items.push(b[3]);
+    else if (items.length) items[items.length - 1] += ' ' + (b ? b[3] : raw.trim());
+    else return null;
+  }
+  return items;
+}
+function splitTerm(t) {
+  let m = t.match(/^\*\*(.+?)\*\*\s*[:–—-]?\s*(.+)$/); if (m) return [m[1].replace(/[:–—-]\s*$/, ''), m[2]];
+  m = t.match(/^(.{2,70}?)\s+[–—-]\s+(.+)$/); if (m) return [m[1], m[2]];
+  m = t.match(/^(.{2,50}?):\s+(.+)$/); if (m) return [m[1], m[2]];
+  return null;
+}
+function splitQ(t) {
+  let m = t.match(/^\*\*(.+?)\*\*\s*[:–—-]?\s*(.*)$/); if (m && m[2]) return [m[1], m[2]];
+  const i = t.indexOf('?'); if (i > 5 && i < t.length - 3) return [t.slice(0, i + 1), t.slice(i + 1).replace(/^\s*[:–—-]?\s*/, '')];
+  return null;
+}
+
+// ---- פרקים ----
+const lines = (D.md || '').split('\n');
+const secs_ = [];
+let title = D.course, cur = null;
+for (const raw of lines) {
+  const h1 = raw.match(/^#\s+(.*)/), h2 = raw.match(/^##\s+(.*)/);
+  if (h1 && !secs_.length && !cur) { title = h1[1].trim(); continue; }
+  if (h2) { cur = { title: h2[1].trim(), lines: [] }; secs_.push(cur); continue; }
+  if (cur) cur.lines.push(raw);
+}
+const kindOf = t => /בשורה אחת/.test(t) ? 'lead' : /מושגים/.test(t) ? 'cards' : /שאלות לחזרה/.test(t) ? 'quiz'
+  : /משימות/.test(t) ? 'tasks' : /הדגיש/.test(t) ? 'stress' : /הצלבה/.test(t) ? 'ref' : /לא ברור/.test(t) ? 'unclear'
+  : /סימנת/.test(t) ? 'marks' : '';
+const TAG = { stress: ['stress', 'חשוב למבחן'], ref: ['ref', 'קשר לחומר'], cards: ['learn', 'כרטיסיות'], quiz: ['learn', 'תרגול'] };
+
+$('h1').textContent = title;
+document.title = title;
+$('sub').textContent = [D.topic, title.includes(D.date) ? '' : D.date, 'סיכום לימוד: סמנו "הבנתי" בכל פרק'].filter(Boolean).join('   ·   ');
+$('word').href = encodeURI(D.docx || 'סיכום.docx');
+
+const main = $('main');
+const learnable = [];
+let html = '';
+secs_.forEach((s, i) => {
+  const kind = kindOf(s.title), id = 's' + i;
+  s.id = id; s.kind = kind;
+  if (kind === 'lead') {
+    html += `<div class="lead" id="${id}"><div class="k">${esc(s.title)}</div>${blocks(s.lines).replace(/<\/?(ul|li)>/g, '')}</div>`;
+    return;
+  }
+  learnable.push(s);
+  let body = '';
+  const items = bullets(s.lines);
+  if (kind === 'cards' && items && items.length) {
+    const pairs = items.map(splitTerm);
+    if (pairs.filter(Boolean).length >= Math.max(2, items.length * 0.6)) {
+      body = `<div class="tools"><span>לחצו על כרטיס כדי לראות את ההגדרה</span>` +
+        `<button class="btn" type="button" data-cards="flip">הפוך הכול</button><button class="btn" type="button" data-cards="list">תצוגת רשימה</button></div>` +
+        '<div class="cards">' + pairs.map((p, j) => p ? `<button type="button" class="card" aria-label="${esc(p[0].replace(/\*\*/g, ''))}: לחצו להגדרה"><span class="in">` +
+          `<span class="face front"><b>${inl(p[0])}</b><small>להגדרה ←</small></span>` +
+          `<span class="face back"><b class="t">${inl(p[0])}</b>${inl(p[1])}</span></span></button>`
+          : `<div class="card"><span class="in"><span class="face front">${inl(items[j])}</span></span></div>`).join('') + '</div>';
+    }
+  }
+  if (kind === 'quiz' && items && items.length) {
+    const qs = items.map(splitQ);
+    if (qs.some(Boolean)) {
+      body = `<div class="tools"><span id="qscore"></span><button class="btn" type="button" data-quiz="reset">להתחיל מחדש</button></div>` +
+        qs.map((q, j) => q ? `<div class="qz" data-q="${j}"><div class="qq">${inl(q[0])}</div><div class="ans">${inl(q[1])}</div>` +
+          `<div class="row"><button class="btn show" type="button" data-a="show">הצג תשובה</button>` +
+          `<button class="btn after kn" type="button" data-a="k" aria-pressed="false">ידעתי</button>` +
+          `<button class="btn after rv" type="button" data-a="r" aria-pressed="false">לחזור לזה</button></div></div>`
+          : `<p>${inl(items[j])}</p>`).join('');
+    }
+  }
+  if (kind === 'tasks' && items && items.length && !/לא הוזכר/.test(items.join(' '))) {
+    body = items.map((t, j) => `<label class="task${S.tasks[id + ':' + j] ? ' done' : ''}"><input type="checkbox" data-task="${id}:${j}"${S.tasks[id + ':' + j] ? ' checked' : ''}><span>${inl(t)}</span></label>`).join('');
+  }
+  if (!body) body = blocks(s.lines);
+  const tag = TAG[kind] ? `<span class="tag ${TAG[kind][0]}">${TAG[kind][1]}</span>` : '';
+  html += `<section class="s k-${kind || 'plain'}${S.closed[id] ? ' closed' : ''}${S.got[id] ? ' got' : ''}" id="${id}" aria-labelledby="${id}-h">` +
+    `<div class="sh"><h2 id="${id}-h" data-fold>${esc(s.title)}${tag}</h2>` +
+    `<button class="got-btn" type="button" data-got="${id}" aria-pressed="${!!S.got[id]}">הבנתי</button>` +
+    `<button class="fold" type="button" data-fold aria-label="לקפל או לפתוח את הפרק" aria-expanded="${!S.closed[id]}">` +
+    '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>' +
+    `<div class="sbw"><div class="sb"><div class="sbi">${body}</div></div></div></section>`;
+});
+if (!secs_.length) html = `<section class="s"><div class="sbw"><div class="sb"><div class="sbi">${blocks(lines)}</div></div></div></section>`;
+main.innerHTML = (learnable.length ? '<p class="hint">עברו פרק אחרי פרק וסמנו "הבנתי". לחיצה על שעה פותחת את התמליל בדיוק ברגע הזה.</p>' : '') + html;
+const lead = main.querySelector('.lead'), hint = main.querySelector('.hint');
+if (lead && hint) lead.after(hint);
+
+// תוכן עניינים + התקדמות
+$('toc').innerHTML = '<div class="lbl">פרקים</div>' + secs_.map(s => s.kind === 'lead' ? '' :
+  `<a href="#${s.id}" data-id="${s.id}" class="${S.got[s.id] ? 'got' : ''}"><span class="ck" aria-hidden="true"></span>${esc(s.title)}</a>`).join('') +
+  '<div class="meter" id="meter"></div>';
+function progress() {
+  const n = learnable.length, g = learnable.filter(s => S.got[s.id]).length;
+  $('prog').style.width = n ? (g / n * 100) + '%' : 0;
+  $('meter').innerHTML = n ? (g === n ? '<b>עברת על כל הסיכום.</b> כל הכבוד.' : `סימנת <b>${g}</b> מתוך <b>${n}</b> פרקים כמובנים`) : '';
+}
+progress();
+const links = [...document.querySelectorAll('.toc a')];
+if ('IntersectionObserver' in window) {
+  const io = new IntersectionObserver(es => {
+    es.forEach(e => { if (e.isIntersecting) links.forEach(a => a.classList.toggle('on', a.dataset.id === e.target.id)); });
+  }, { rootMargin: '-100px 0px -65% 0px' });
+  document.querySelectorAll('section.s').forEach(s => io.observe(s));
+}
+
+// שאלות: ניקוד
+function quizScore() {
+  const all = [...document.querySelectorAll('.qz')]; if (!all.length || !$('qscore')) return;
+  const k = all.filter(q => S.quiz[q.dataset.q] === 'k').length, r = all.filter(q => S.quiz[q.dataset.q] === 'r').length;
+  $('qscore').textContent = (k || r) ? `ידעת ${k} מתוך ${all.length}` + (r ? `, ${r} לחזור אליהן` : '') : `${all.length} שאלות. נסו לענות לבד לפני שפותחים תשובה`;
+}
+document.querySelectorAll('.qz').forEach(q => { const v = S.quiz[q.dataset.q]; if (v) { q.classList.add('open', v); q.querySelector(v === 'k' ? '.kn' : '.rv').setAttribute('aria-pressed', 'true'); } });
+quizScore();
+
+// לחיצות
+document.addEventListener('click', e => {
+  const t = e.target.closest('.ts'); if (t) { jump(t.dataset.t); return; }
+  const g = e.target.closest('[data-got]');
+  if (g) {
+    const id = g.dataset.got, on = !S.got[id];
+    S.got[id] = on; if (!on) delete S.got[id]; save();
+    g.setAttribute('aria-pressed', on); $(id).classList.toggle('got', on);
+    links.find(a => a.dataset.id === id)?.classList.toggle('got', on);
+    progress();
+    if (on) { setFold($(id), true); const nx = $(id).nextElementSibling; if (nx && nx.matches('section.s')) setTimeout(() => nx.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' }), 180); }
+    return;
+  }
+  const f = e.target.closest('[data-fold]'); if (f) { const s = f.closest('section'); setFold(s, !s.classList.contains('closed')); return; }
+  const c = e.target.closest('.card'); if (c && !c.closest('.cards.list') && c.querySelector('.back')) { c.classList.toggle('flip'); return; }
+  const cb = e.target.closest('[data-cards]');
+  if (cb) {
+    const box = cb.closest('.sbi').querySelector('.cards');
+    if (cb.dataset.cards === 'list') { const l = box.classList.toggle('list'); cb.textContent = l ? 'תצוגת כרטיסיות' : 'תצוגת רשימה'; }
+    else { const all = [...box.querySelectorAll('.card')]; const any = all.some(x => !x.classList.contains('flip')); all.forEach(x => x.classList.toggle('flip', any)); }
+    return;
+  }
+  const qa = e.target.closest('[data-a]');
+  if (qa) {
+    const q = qa.closest('.qz'), a = qa.dataset.a;
+    if (a === 'show') { q.classList.add('open'); return; }
+    const was = S.quiz[q.dataset.q] === a;
+    q.classList.remove('k', 'r'); q.querySelectorAll('.kn, .rv').forEach(b => b.setAttribute('aria-pressed', 'false'));
+    if (was) delete S.quiz[q.dataset.q]; else { S.quiz[q.dataset.q] = a; q.classList.add(a); qa.setAttribute('aria-pressed', 'true'); }
+    save(); quizScore(); return;
+  }
+  if (e.target.closest('[data-quiz="reset"]')) {
+    S.quiz = {}; save();
+    document.querySelectorAll('.qz').forEach(q => { q.classList.remove('open', 'k', 'r'); q.querySelectorAll('[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', 'false')); });
+    quizScore(); return;
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target.closest('[data-task]'); if (!t) return;
+  if (t.checked) S.tasks[t.dataset.task] = true; else delete S.tasks[t.dataset.task];
+  t.closest('.task').classList.toggle('done', t.checked); save();
+});
+function setFold(s, closed) {
+  s.classList.toggle('closed', closed);
+  s.querySelector('.fold')?.setAttribute('aria-expanded', !closed);
+  if (closed) S.closed[s.id] = true; else delete S.closed[s.id];
+  save();
+}
+
+// גודל טקסט
+let fs = +(localStorage.getItem('summary-fs') || 18);
+const setFs = v => { fs = Math.max(14, Math.min(26, v)); document.documentElement.style.setProperty('--fs', fs + 'px'); localStorage.setItem('summary-fs', fs); };
+setFs(fs);
+$('plus').onclick = () => setFs(fs + 1);
+$('minus').onclick = () => setFs(fs - 1);
+
+// ---- התמליל ----
+const tb = $('tbody');
+(function () {
+  const out = [];
+  let last = null;
+  const raw = (D.transcript || '').split('\n');
+  for (const line of raw) {
+    const m = line.match(/^\[(\d\d:\d\d)(?::\d\d)?\]\s*(.*)$/);
+    if (m) {
+      let body = m[2], who = '';
+      const w = body.match(/^\*\*([^*\n]{1,30}?):\*\*\s*/);
+      if (w) { who = w[1].trim(); body = body.slice(w[0].length); }
+      else { const u = body.match(/^\(([^)]{1,30})\)\s*/); if (u) { who = u[1]; body = body.slice(u[0].length); } }
+      last = { t: m[1], who, body };
+      out.push(last);
+    } else if (line.trim() && last) last.body += ' ' + line.trim();
+  }
+  const cls = w => /מרצה/.test(w) ? '' : (D.user && w === D.user) ? ' me' : ' oth';
+  tb.innerHTML = out.length ? out.map(p => `<p data-s="${secs(p.t)}"><span class="tt">${p.t}</span>` +
+    (p.who ? `<span class="who${cls(p.who)}">${esc(p.who)}</span>` : '') + inl(p.body).replace(/<button[^>]*class="ts"[^>]*>([^<]*)<\/button>/g, '$1') + '</p>').join('')
+    : '<div class="empty">התמליל לא נמצא ליד הסיכום.</div>';
+})();
+function openTr(on) {
+  $('tr').classList.toggle('on', on); $('shade').classList.toggle('on', on); $('tr').setAttribute('aria-hidden', !on);
+  if (on) setTimeout(() => $('closeTr').focus({ preventScroll: true }), 50);
+}
+function jump(t) {
+  openTr(true);
+  const s = secs(t), ps = [...tb.querySelectorAll('p[data-s]')];
+  let best = ps[0];
+  for (const p of ps) if (+p.dataset.s <= s) best = p;
+  if (!best) return;
+  setTimeout(() => { best.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' }); best.classList.add('hit'); setTimeout(() => best.classList.remove('hit'), 1800); }, reduce ? 0 : 280);
+}
+$('openTr').onclick = () => openTr(true);
+$('closeTr').onclick = () => openTr(false);
+$('shade').onclick = () => openTr(false);
+
+// ---- חיפוש (הדגשה בלי לשנות את הטקסט) ----
+function finder(input, count, root, hl, hlc, before) {
+  let found = [], cur = -1;
+  const run = () => {
+    const q = input.value.trim(); found = [];
+    if (window.CSS && CSS.highlights) { CSS.highlights.delete(hl); CSS.highlights.delete(hlc); }
+    if (q.length < 2) { count.textContent = ''; cur = -1; return; }
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => n.parentElement.closest('button:not(.card), .tt, small') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+    const ql = q.toLowerCase();
+    for (let n; (n = w.nextNode());) { const t = n.data.toLowerCase(); let i = 0; while ((i = t.indexOf(ql, i)) >= 0) { const r = new Range(); r.setStart(n, i); r.setEnd(n, i + q.length); found.push(r); i += q.length; } }
+    cur = found.length ? 0 : -1; paint();
+  };
+  const paint = () => {
+    count.textContent = found.length ? `${cur + 1}/${found.length}` : 'אין';
+    if (window.CSS && CSS.highlights) { CSS.highlights.set(hl, new Highlight(...found)); if (cur >= 0) CSS.highlights.set(hlc, new Highlight(found[cur])); }
+    if (cur >= 0) { const el = found[cur].startContainer.parentElement; before && before(el); setTimeout(() => el.scrollIntoView({ block: 'center' }), 0); }
+  };
+  input.addEventListener('input', run);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && found.length) { e.preventDefault(); cur = (cur + (e.shiftKey ? -1 : 1) + found.length) % found.length; paint(); }
+    if (e.key === 'Escape') { input.value = ''; run(); }
+  });
+}
+finder($('find'), $('findn'), main, 'f', 'fc', el => { const s = el.closest('section.closed'); if (s) setFold(s, false); const c = el.closest('.card'); if (c) c.classList.add('flip'); const q = el.closest('.qz'); if (q) q.classList.add('open'); });
+finder($('tfind'), $('tfindn'), tb, 'f', 'fc');
+
+document.addEventListener('keydown', e => {
+  const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+  if (e.key === '/' && !typing) { e.preventDefault(); $('find').focus(); }
+  if (e.key === 'Escape' && $('tr').classList.contains('on')) openTr(false);
+});
+</script>
+</body>
+</html>
+'''
 
 
 # ---------- Word מימין לשמאל ----------

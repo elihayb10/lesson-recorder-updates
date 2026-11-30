@@ -425,7 +425,7 @@ class App:
         self.view_btn.pack(fill='x', pady=(P(10), 0))
         self.done_row = tk.Frame(card, bg=CARD)
         self.open_sum = RoundButton(self.done_row, s, 'פתח את הסיכום', ACCENT, ACCENT_H,
-                                    lambda: self._open(self.pipe and self.pipe.summary_docx), height=42, size=11)
+                                    lambda: self._open(self.pipe and self.pipe.summary_path()), height=42, size=11)
         self.open_sum.pack(side='right', fill='x', expand=True)
         self.open_dir = RoundButton(self.done_row, s, 'פתח תיקייה', SOFT, SOFT_H,
                                     lambda: self._open(self.pipe and self.pipe.lesson_dir), height=42, size=11,
@@ -671,14 +671,16 @@ class App:
         self.root.wait_window(d)
 
     def first_pick(self):
-        messagebox.showinfo('הקלטת שיעור', 'פעם אחת בלבד: בחרו את התיקייה הראשית של הקורסים (למשל "הקלטות זום").\n'
-                                          'בתוכה יש תיקייה לכל קורס, וקורס חדש אפשר ליצור ישר מהתוכנה.')
+        messagebox.showinfo('הקלטת שיעור', 'פעם אחת בלבד: בחרו את התיקייה הראשית של הקורסים (למשל "סמסטר א").\n'
+                                          'בתוכה יש תיקייה לכל קורס, וקורס חדש אפשר ליצור ישר מהתוכנה.\n'
+                                          'חומרים שתשימו בתיקיית הקורס (גם בתתי-תיקיות כמו "מצגות וחומרים") '
+                                          'ישמשו את העוזר, וההקלטות יישמרו בתיקייה "הקלטות זום" בתוך הקורס.')
         self.pick_semester()
 
     def pick_semester(self):
         if self.rec is not None:
             return
-        d = filedialog.askdirectory(title='בחרו את התיקייה הראשית של הקורסים (למשל "הקלטות זום")',
+        d = filedialog.askdirectory(title='בחרו את התיקייה הראשית של הקורסים (למשל "סמסטר א")',
                                     initialdir=os.path.dirname(self.sem) if self.sem else os.path.expanduser('~'),
                                     mustexist=True)
         if not d:
@@ -1030,7 +1032,7 @@ class App:
                     self.status.config(text=pipe.status, fg=GREEN)
                     self.done_row.pack(fill='x', pady=(int(10 * self.s), 0))
                     self.del_lbl.pack(anchor='e', pady=(int(8 * self.s), 0))
-                    self._open(pipe.summary_docx)
+                    self._open(pipe.summary_path())
                 else:
                     self.set_state_label('שגיאה', RED)
                     self.draw_steps(2 if pipe.phase == 'summarize' else 1, err=True)
