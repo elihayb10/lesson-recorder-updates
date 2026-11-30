@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1d2a3a">
+<title>שיעור חי</title>
+<style>
+  /* מערכת: דיו כחול-כהה על נייר קריר. הצבע שמור למשמעות בלבד:
+     אדום = מקליט, כחול = הצלבה לחומר, ירוק = שאלה לשאול, צהוב-ענבר = מילה לא ברורה / רגע שסימנת. */
+  :root {
+    --ink: #1d2a3a; --paper: #f7f8f6; --sheet: #ffffff; --rule: #dce1de; --soft: #5f6b76; --q-bg: #eef1f4;
+    --live: #d7263d; --ref: #1e5aa8; --ref-bg: #eef3fb; --ask: #2e7d4f; --ask-bg: #eef7f1;
+    --unsure: #fff1c2; --star: #c98a00; --star-bg: #fff8e1;
+    --fs: 18px;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Segoe UI", "Assistant", Arial, sans-serif;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid var(--ref); outline-offset: 2px; border-radius: 4px; }
+  button { font: inherit; }
+  h1, h2, h3 { text-wrap: balance; }
+
+  header { position: sticky; top: 0; z-index: 5; background: var(--ink); color: #fff;
+    padding: 12px 28px; display: flex; align-items: center; gap: 18px; }
+  .who { flex: 1; min-width: 0; }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topic { color: #aeb9c5; font-size: 14px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .clock { display: flex; align-items: center; gap: 10px; }
+  .clock .dot { width: 11px; height: 11px; border-radius: 50%; background: #7d8894; flex: none; }
+  .clock.rec .dot { background: var(--live); animation: pulse 1.4s ease-in-out infinite; }
+  .clock .state { font-size: 14px; color: #cfd6dd; }
+  .clock .time { direction: ltr; font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 600; min-width: 4.5ch; }
+  @keyframes pulse { 50% { opacity: .2; } }
+  .size { display: flex; gap: 4px; }
+  .size button { font-size: 14px; color: #fff; background: rgba(255,255,255,.1); border: 0; border-radius: 8px;
+    padding: 6px 10px; cursor: pointer; transition: transform 160ms var(--ease-out), background-color 160ms ease; }
+  .size button:active { transform: scale(0.97); }
+
+  .status { padding: 9px 28px; font-size: 14px; color: var(--soft); border-bottom: 1px solid var(--rule); background: var(--sheet);
+    display: flex; flex-wrap: wrap; gap: 4px 28px; }
+  .status b { color: var(--ink); font-weight: 600; }
+  .status b.fixed { color: var(--star); }
+  .done { margin: 16px 28px 0; padding: 12px 16px; border-radius: 10px; background: var(--ask-bg); color: var(--ask); font-weight: 600; display: none; }
+  .done.err { background: #fdecee; color: var(--live); }
+
+  main { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  .col { min-width: 0; display: flex; flex-direction: column; }
+  .col + .col { border-inline-start: 1px solid var(--rule); background: var(--sheet); }
+  .col-h { display: flex; align-items: center; gap: 14px; padding: 14px 32px 8px; flex-wrap: wrap; }
+  .col-h h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--soft); }
+  .find { flex: 1; min-width: 160px; max-width: 300px; display: flex; align-items: center; gap: 6px;
+    border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); padding: 0 10px; }
+  .find:focus-within { border-color: var(--ref); }
+  .find input { flex: 1; min-width: 0; border: 0; outline: none; font: inherit; font-size: 14px; padding: 7px 0; background: transparent; color: var(--ink); }
+  .find small { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .follow { font-size: 13px; color: var(--soft); display: flex; gap: 6px; align-items: center; cursor: pointer; margin-inline-start: auto; }
+  .scroll { overflow-y: auto; padding: 4px 32px 48px; overscroll-behavior: contain; }
+  @media (min-width: 981px) {
+    #tscroll { height: calc(100vh - 152px); }
+    .pane { height: calc(100vh - 152px); }
+  }
+
+  /* התמליל: טקסט לקריאה, בגופן סריף עברי */
+  #transcript { font-family: "David", "Frank Ruhl Libre", "Times New Roman", serif; font-size: calc(var(--fs) + 3px);
+    line-height: 1.85; max-width: calc(68ch + 110px); padding-inline-end: 110px; }
+  #transcript p { position: relative; margin: 0 0 18px; padding: 2px 10px; margin-inline: -10px; border-radius: 6px;
+    border-inline-start: 3px solid transparent; transition: background-color 400ms ease, border-color 200ms ease; }
+  #transcript p.fresh { animation: appear 200ms var(--ease-out); }
+  #transcript p.marked { background: var(--star-bg); border-inline-start-color: var(--star); }
+  #transcript .hit { background: var(--unsure); }
+  @keyframes appear { from { opacity: 0; } }
+  ::highlight(find) { background-color: #ffe08a; }
+  ::highlight(find-cur) { background-color: #ffb53d; }
+
+  /* כפתורים ליד כל פסקה: מופיעים במעבר עכבר; בטלפון תמיד גלויים */
+  .acts { position: absolute; top: 6px; inset-inline-end: -104px; display: flex; gap: 4px; font-family: "Segoe UI", Arial, sans-serif;
+    opacity: 0; transition: opacity 150ms ease; }
+  #transcript p:focus-within .acts, #transcript p.marked .acts { opacity: 1; }
+  @media (hover: hover) and (pointer: fine) { #transcript p:hover .acts { opacity: 1; } }
+  @media (hover: none) { .acts { opacity: .7; } }
+  .act { font-size: 12.5px; line-height: 1; color: var(--soft); background: var(--sheet); border: 1px solid var(--rule); border-radius: 999px;
+    padding: 4px 9px; cursor: pointer; transition: transform 120ms var(--ease-out), color 150ms ease, border-color 150ms ease; }
+  .act:active { transform: scale(0.95); }
+  @media (hover: hover) and (pointer: fine) { .act:hover { color: var(--ink); border-color: var(--soft); } }
+  .act.star[aria-pressed="true"] { color: var(--star); border-color: var(--star); background: var(--star-bg); }
+
+  .ts { font-family: "Segoe UI", Arial, sans-serif; direction: ltr; unicode-bidi: isolate; font-size: 12px; color: var(--soft);
+    font-variant-numeric: tabular-nums; margin-inline-end: 8px; vertical-align: 2px; }
+  button.ts { background: none; border: 0; padding: 0; }
+  #notes .ts, #chatlog .ts, .marks .ts { color: var(--ref); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .who { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; font-weight: 600; padding: 1px 9px; border-radius: 999px;
+    margin-inline-end: 8px; vertical-align: 2px; white-space: nowrap; }
+  .who.lect { background: #e6ebf1; color: var(--ink); }
+  .who.me { background: var(--ask-bg); color: var(--ask); }
+  .who.oth { background: var(--ref-bg); color: var(--ref); }
+  .who.unk { background: #f0f1f2; color: var(--soft); }
+  mark { background: var(--unsure); color: inherit; border-radius: 3px; padding: 0 4px; }
+  .raw { margin-top: 8px; padding-inline-start: 14px; border-inline-start: 2px dashed var(--rule); color: var(--soft);
+    font-family: "Segoe UI", Arial, sans-serif; font-size: var(--fs); line-height: 1.7; }
+  .raw .why { font-size: 13px; margin-bottom: 6px; }
+  .raw div { margin-bottom: 2px; border-radius: 4px; }
+  .empty { color: var(--soft); font-family: "Segoe UI", Arial, sans-serif; font-size: 16px; padding: 48px 0; }
+
+  /* לשוניות */
+  .tabs { display: flex; align-items: flex-end; gap: 2px; padding: 10px 24px 0; border-bottom: 1px solid var(--rule); }
+  .tab { font-size: 15px; font-weight: 600; color: var(--soft); background: none; border: 0; cursor: pointer;
+    padding: 8px 12px 10px; border-bottom: 2px solid transparent; margin-bottom: -1px;
+    transition: color 160ms ease, border-color 160ms ease; display: flex; align-items: center; gap: 6px; }
+  .tab.on { color: var(--ink); border-bottom-color: var(--ink); }
+  @media (hover: hover) and (pointer: fine) { .tab:hover { color: var(--ink); } }
+  .tab .badge { width: 8px; height: 8px; border-radius: 50%; background: var(--ask); display: none; }
+  .tab .badge.show { display: inline-block; }
+  .tabs small { margin-inline-start: auto; color: var(--soft); font-size: 13px; padding-bottom: 11px; }
+  .pane { display: flex; flex-direction: column; min-height: 0; }
+  .pane[hidden] { display: none; }
+  .pane > .scroll { flex: 1; min-height: 0; padding-top: 16px; }
+
+  /* רגעים שסימנת */
+  .marks { background: var(--star-bg); border-inline-start: 3px solid var(--star); border-radius: 0 10px 10px 0; padding: 10px 14px; margin-bottom: 22px; }
+  .marks h3 { margin: 0 0 6px; font-size: 15px; color: var(--star); }
+  .marks ul { list-style: none; margin: 0; padding: 0; }
+  .marks li { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; font-size: 15px; line-height: 1.5; }
+  .marks li .txt { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .marks .rm { flex: none; background: none; border: 0; color: var(--soft); cursor: pointer; font-size: 14px; padding: 0 4px; border-radius: 4px; }
+  @media (hover: hover) and (pointer: fine) { .marks .rm:hover { color: var(--live); } }
+
+  /* הסיכום החי */
+  #notes { font-size: var(--fs); line-height: 1.65; max-width: 62ch; }
+  #notes h3 { font-size: calc(var(--fs) + 1px); margin: 26px 0 8px; }
+  #notes h3:first-child { margin-top: 0; }
+  #notes ul, #chatlog ul { margin: 0; padding-inline-start: 22px; }
+  #notes li, #chatlog li { margin: 4px 0; }
+  #notes p, #chatlog .a p { margin: 4px 0; }
+  #notes .now { font-size: calc(var(--fs) + 2px); line-height: 1.55; }
+  #notes .ref { border-inline-start: 3px solid var(--ref); background: var(--ref-bg); border-radius: 0 8px 8px 0; padding: 10px 16px; }
+  #notes .ref li::marker { color: var(--ref); }
+  #notes h3.ref-h { color: var(--ref); }
+  #notes .ask { border-inline-start: 3px solid var(--ask); background: var(--ask-bg); border-radius: 0 8px 8px 0; padding: 10px 16px; }
+  #notes h3.ask-h { color: var(--ask); }
+
+  /* העוזר */
+  #chatlog { font-size: var(--fs); line-height: 1.65; }
+  .qa { padding: 0 0 18px; margin-bottom: 18px; border-bottom: 1px solid var(--rule); }
+  .qa:last-child { border-bottom: 0; }
+  .qa .q { display: inline-block; background: var(--q-bg); border-radius: 12px; padding: 8px 14px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .qa .t { font-size: 12px; color: var(--soft); margin-inline-start: 8px; }
+  .qa .a { margin-top: 10px; overflow-wrap: anywhere; }
+  .qa .a.err { color: var(--live); }
+  .thinking { color: var(--soft); margin-top: 10px; }
+  .thinking i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--soft); margin-inline-start: 4px; animation: blink 1.2s infinite; }
+  .thinking i:nth-child(2) { animation-delay: .2s; } .thinking i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 10px 24px 0; scrollbar-width: none; background: var(--sheet); border-top: 1px solid var(--rule); }
+  .chip { flex: none; font-size: 14px; color: var(--ink); background: var(--sheet); border: 1px solid var(--rule); border-radius: 999px;
+    padding: 6px 12px; cursor: pointer; white-space: nowrap; transition: transform 160ms var(--ease-out), border-color 160ms ease; }
+  .chip:active { transform: scale(0.97); }
+  @media (hover: hover) and (pointer: fine) { .chip:hover { border-color: var(--soft); } }
+  form.askf { display: flex; gap: 8px; align-items: flex-end; padding: 10px 24px 16px; background: var(--sheet); }
+  form.askf textarea { flex: 1; resize: none; font: inherit; font-size: 16px; line-height: 1.5; color: var(--ink);
+    border: 1px solid var(--rule); border-radius: 12px; padding: 10px 12px; min-height: 48px; max-height: 160px; background: var(--paper); }
+  form.askf textarea:focus { outline: none; border-color: var(--ref); background: var(--sheet); }
+  form.askf button { flex: none; font-size: 15px; font-weight: 600; color: #fff; background: var(--ink); border: 0; border-radius: 12px;
+    padding: 12px 18px; cursor: pointer; transition: transform 160ms var(--ease-out), opacity 160ms ease; }
+  form.askf button:active { transform: scale(0.97); }
+  form.askf button:disabled { opacity: .45; cursor: default; transform: none; }
+
+  /* סרגל צף לטקסט שנבחר – יוצא מהבחירה עצמה (transform-origin מתחת) */
+  #seltb { position: fixed; z-index: 20; display: flex; gap: 2px; padding: 4px; background: var(--ink); border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(29, 42, 58, .25); opacity: 0; pointer-events: none; transform: translateY(4px) scale(0.97);
+    transform-origin: 50% 100%; transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out); }
+  #seltb.below { transform-origin: 50% 0; }
+  #seltb.show { opacity: 1; pointer-events: auto; transform: none; }
+  #seltb button { color: #fff; background: none; border: 0; border-radius: 8px; padding: 7px 12px; font-size: 14px; cursor: pointer;
+    transition: background-color 120ms ease, transform 120ms var(--ease-out); }
+  #seltb button:active { transform: scale(0.96); }
+  @media (hover: hover) and (pointer: fine) { #seltb button:hover { background: rgba(255,255,255,.14); } }
+
+  /* הודעה קצרה אחרי פעולה */
+  #toast { position: fixed; bottom: 22px; inset-inline-start: 50%; translate: 50% 0; z-index: 30; background: var(--ink); color: #fff;
+    padding: 10px 18px; border-radius: 12px; font-size: 15px; opacity: 0; transform: translateY(8px);
+    transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); pointer-events: none; }
+  #toast.show { opacity: 1; transform: none; }
+
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr; }
+    #transcript { padding-inline-end: 0; max-width: none; }
+    #transcript p { padding-bottom: 30px; }
+    .acts { top: auto; bottom: 4px; inset-inline-end: 10px; }
+    .col + .col { border-inline-start: 0; border-top: 1px solid var(--rule); }
+    header, .status { padding-inline: 16px; } .col-h, .scroll { padding-inline: 16px; } .done { margin-inline: 16px; }
+    .tabs, form.askf, .chips { padding-inline: 12px; }
+    h1 { font-size: 19px; } .clock .time { font-size: 19px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .clock.rec .dot, .thinking i { animation: none; }
+    #transcript p.fresh { animation: none; }
+    #seltb, #seltb.show, #toast, #toast.show { transform: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="who">
+    <h1 id="course">אין שיעור פעיל</h1>
+    <div class="topic" id="topic">כדי להתחיל, לחץ על "התחל הקלטה" בחלון התוכנה</div>
+  </div>
+  <div class="clock" id="clock"><span class="dot" aria-hidden="true"></span><span class="state" id="state">ממתין</span><span class="time" id="time"></span></div>
+  <div class="size"><button id="minus" aria-label="טקסט קטן יותר">א-</button><button id="plus" aria-label="טקסט גדול יותר">א+</button></div>
+</header>
+<div class="status" id="status" aria-live="polite"></div>
+<div class="done" id="done" role="status"></div>
+<main>
+  <div class="col">
+    <div class="col-h">
+      <h2>מה נאמר בשיעור</h2>
+      <label class="find"><input id="find" type="search" placeholder="חיפוש בתמליל…" aria-label="חיפוש בתמליל" autocomplete="off" spellcheck="false"><small id="findn"></small></label>
+      <label class="follow"><input type="checkbox" id="follow" checked> לעקוב אחרי הסוף</label>
+    </div>
+    <div class="scroll" id="tscroll"><div id="transcript"><div class="empty">התמליל יתחיל להופיע אחרי חצי הדקה הראשונה של השיעור.</div></div></div>
+  </div>
+  <div class="col">
+    <div class="tabs" role="tablist">
+      <button class="tab on" id="tab-notes" role="tab" data-tab="notes">סיכום חי</button>
+      <button class="tab" id="tab-chat" role="tab" data-tab="chat">שאל את העוזר <span class="badge" id="badge" aria-hidden="true"></span></button>
+      <small id="upd"></small>
+    </div>
+    <div class="pane" id="pane-notes" role="tabpanel">
+      <div class="scroll"><div id="marks"></div><div id="notes"><div class="empty">הסיכום החי וההצלבות לחומר הקורס יופיעו אחרי כמה דקות של שיעור.</div></div></div>
+    </div>
+    <div class="pane" id="pane-chat" role="tabpanel" hidden>
+      <div class="scroll" id="chatscroll"><div id="chatlog"></div></div>
+      <div class="chips" id="chips"></div>
+      <form class="askf" id="askf">
+        <textarea id="q" name="question" rows="1" placeholder="שאל על השיעור או על החומר…" aria-label="השאלה שלך" autocomplete="off"></textarea>
+        <button type="submit" id="send">שאל</button>
+      </form>
+    </div>
+  </div>
+</main>
+<div id="seltb" role="toolbar" aria-label="פעולות על הטקסט שבחרת">
+  <button type="button" data-act="explain">הסבר לי</button>
+  <button type="button" data-act="ask">שאל על זה</button>
+  <button type="button" data-act="mark">★ סמן כחשוב</button>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const norm = s => String(s).replace(/\s+/g, ' ').trim().slice(0, 600);
+const secs = s => { const [h, m, x = 0] = s.split(':').map(Number); return h * 3600 + m * 60 + x; };
+const TS = /\[(\d\d:\d\d(?::\d\d)?)\]/;
+function inline(s) {
+  return esc(s)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/\[(\d\d:\d\d(?::\d\d)?)\]/g, (_, t) => `<button type="button" class="ts" data-t="${secs(t)}" aria-label="לקפוץ ל-${t} בתמליל">${t}</button>`)
+    .replace(/\[\?\]/g, '<mark title="מילה שלא נשמעה טוב">?</mark>');
+}
+function md(text) {
+  const out = []; let list = false, box = null;
+  const closeList = () => { if (list) { out.push('</ul>'); list = false; } };
+  const closeBox = () => { closeList(); if (box) { out.push('</div>'); box = null; } };
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) { closeList(); continue; }
+    const h = line.match(/^#{1,4}\s+(.*)/);
+    if (h) {
+      closeBox();
+      const t = h[1];
+      const kind = t.includes('הצלבה') ? 'ref' : t.includes('שאלות') ? 'ask' : t.includes('עכשיו') ? 'now' : '';
+      out.push(`<h3 class="${kind ? kind + '-h' : ''}">${inline(t)}</h3>`);
+      if (kind) { out.push(`<div class="${kind}">`); box = kind; }
+      continue;
+    }
+    const b = line.match(/^[-*•]\s+(.*)/);
+    if (b) { if (!list) { out.push('<ul>'); list = true; } out.push(`<li>${inline(b[1])}</li>`); continue; }
+    closeList(); out.push(`<p>${inline(line)}</p>`);
+  }
+  closeBox();
+  return out.join('');
+}
+const firstT = s => { const m = String(s).match(TS); return m ? m[1] : null; };
+const stripT = s => String(s).replace(TS, '').trim();
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1600);
+}
+
+// גודל טקסט
+let fs = +(localStorage.getItem('fs') || 18);
+const setFs = v => { fs = Math.max(14, Math.min(28, v)); document.documentElement.style.setProperty('--fs', fs + 'px'); localStorage.setItem('fs', fs); };
+setFs(fs);
+$('plus').onclick = () => setFs(fs + 1);
+$('minus').onclick = () => setFs(fs - 1);
+
+// לשוניות (משתקפות בכתובת: #notes / #chat)
+let tab = 'notes', answered = 0, seenAnswers = 0;
+function showTab(t, focus) {
+  tab = t; localStorage.setItem('tab', t); history.replaceState(null, '', '#' + t);
+  for (const n of ['notes', 'chat']) {
+    $('tab-' + n).classList.toggle('on', n === t);
+    $('tab-' + n).setAttribute('aria-selected', n === t);
+    $('pane-' + n).hidden = n !== t;
+  }
+  if (t === 'chat') { $('badge').classList.remove('show'); seenAnswers = answered; if (focus) $('q').focus(); }
+}
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => showTab(b.dataset.tab, true));
+
+// קפיצה לרגע בתמליל
+function jump(t) {
+  const items = [...document.querySelectorAll('#transcript [data-t]')];
+  let best = null;
+  for (const el of items) if (+el.dataset.t <= t) best = el;
+  best = best || items[0];
+  if (!best) return;
+  $('follow').checked = false;
+  best.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  best.classList.add('hit'); setTimeout(() => best.classList.remove('hit'), 1600);
+}
+
+// סימון רגעים חשובים
+let marks = [], markSet = new Set();
+async function mark(text, t) {
+  text = norm(text); if (!text) return;
+  try {
+    const r = await fetch('/mark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, t: t || '' }) });
+    const j = await r.json();
+    if (j.ok) toast(j.on ? 'סומן כחשוב. יופיע גם בסיכום הסופי' : 'הסימון הוסר');
+  } catch (e) { toast('הסימון לא נשמר. בדוק שחלון התוכנה פתוח'); }
+  tick();
+}
+function applyMarks() {
+  document.querySelectorAll('#transcript p').forEach(p => {
+    const on = markSet.has(p.dataset.key);
+    p.classList.toggle('marked', on);
+    const b = p.querySelector('.act.star'); if (b) { b.setAttribute('aria-pressed', on); b.textContent = on ? '★ חשוב' : '☆'; }
+  });
+}
+function renderMarks(list) {
+  const key = JSON.stringify(list);
+  if (key === renderMarks.last) return;
+  renderMarks.last = key;
+  marks = list; markSet = new Set(list.map(m => m.text));
+  $('marks').innerHTML = list.length ? '<div class="marks"><h3>רגעים שסימנת</h3><ul>' + list.map((m, i) =>
+    `<li>${m.t ? inline('[' + m.t + ']') : ''}<span class="txt">${esc(m.text)}</span><button type="button" class="rm" data-i="${i}" aria-label="הסר את הסימון">✕</button></li>`).join('') + '</ul></div>' : '';
+  applyMarks();
+}
+$('marks').addEventListener('click', e => { const b = e.target.closest('.rm'); if (b) { const m = marks[+b.dataset.i]; if (m) mark(m.text, m.t); } });
+
+// לחיצות כלליות: זמנים, כפתורי פסקה
+document.addEventListener('click', e => {
+  const ts = e.target.closest('.ts');
+  if (ts && !ts.closest('#transcript')) { jump(+ts.dataset.t); return; }
+  const act = e.target.closest('.act');
+  if (act) {
+    const p = act.closest('p');
+    if (act.classList.contains('star')) mark(p.dataset.key, p.dataset.clock);
+    else askAbout(p.dataset.clock, p.dataset.key, false);
+  }
+});
+
+// העוזר
+let busy = false, lastChat = '';
+const CHIPS = [
+  ['מה נאמר בדקות האחרונות?', 'סכם לי בקצרה מה נאמר ב-5 הדקות האחרונות של השיעור.'],
+  ['איך זה קשור לחומר?', 'איך מה שהמרצה אומר עכשיו קשור לחומר של הקורס (מאמרים, סילבוס)?'],
+  ['הסבר מושג…', null, 'הסבר לי את המושג: '],
+  ['מה כדאי לשאול את המרצה?', 'מה כדאי לי לשאול את המרצה עכשיו, לפי מה שנאמר עד עכשיו?'],
+  ['מה חשוב למבחן?', 'מה מהשיעור עד עכשיו נראה הכי חשוב למבחן, ולמה?'],
+];
+$('chips').innerHTML = CHIPS.map((c, i) => `<button type="button" class="chip" data-i="${i}">${esc(c[0])}</button>`).join('');
+$('chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  const c = CHIPS[+b.dataset.i];
+  if (c[1]) send(c[1]); else { $('q').value = c[2]; $('q').focus(); }
+});
+function askAbout(clock, text, explain) {
+  const quote = text.length > 280 ? text.slice(0, 280) + '…' : text;
+  const where = clock ? ` (נאמר ב-[${clock}])` : '';
+  showTab('chat');
+  if (explain) send(`הסבר לי את הקטע הזה${where}: «${quote}»`);
+  else { $('q').value = `לגבי הקטע${where}: «${quote}»\n`; autosize(); $('q').focus(); $('q').setSelectionRange($('q').value.length, $('q').value.length); }
+}
+async function send(q) {
+  q = q.trim();
+  if (!q || busy) return;
+  busy = true; $('send').disabled = true; $('q').value = ''; autosize();
+  try {
+    const r = await fetch('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q }) });
+    const j = await r.json();
+    if (!j.ok) { busy = false; $('send').disabled = false; toast(j.error || 'השאלה לא נשלחה. נסה שוב'); }
+  } catch (e) { busy = false; $('send').disabled = false; toast('חלון התוכנה סגור, ולכן אי אפשר לשאול כרגע'); }
+  tick();
+}
+const autosize = () => { const t = $('q'); t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; };
+$('askf').onsubmit = e => { e.preventDefault(); send($('q').value); };
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($('q').value); } });
+$('q').addEventListener('input', autosize);
+
+let LIVE_OFF = false;
+function renderChat(chat) {
+  const key = JSON.stringify(chat.map(c => [c.q, c.a]));
+  if (key === lastChat) return;
+  lastChat = key;
+  if (!chat.length && LIVE_OFF) {
+    $('chatlog').innerHTML = '<div class="empty" style="padding:8px 0 0">העוזר זמין עם חשבון Claude. בינתיים התמליל החי עובד, ובסוף השיעור התמליל המלא נשמר בתיקיית הקורס.</div>';
+  } else if (!chat.length) {
+    $('chatlog').innerHTML = '<div class="empty" style="padding:8px 0 0">אפשר לשאול על כל מה שנאמר בשיעור עד עכשיו, ועל החומר של הקורס. ' +
+      'כל תשובה מציינת מאיפה היא: השעה בשיעור (לחיצה עליה קופצת לתמליל) או שם הקובץ מהחומר. ' +
+      'אפשר גם לבחור טקסט בתמליל ולבקש הסבר עליו.</div>';
+  } else {
+    $('chatlog').innerHTML = chat.map(c => `<div class="qa"><span class="q">${esc(c.q)}</span><span class="t">${esc(c.t || '')}</span>` +
+      (c.a === null ? '<div class="thinking">העוזר בודק בתמליל ובחומר…<i></i><i></i><i></i></div>'
+                    : `<div class="a${c.err ? ' err' : ''}">${md(c.a)}</div>`) + '</div>').join('');
+  }
+  requestAnimationFrame(() => { const s = $('chatscroll'); s.scrollTop = s.scrollHeight; });
+  busy = chat.some(c => c.a === null); $('send').disabled = busy;
+  answered = chat.filter(c => c.a !== null).length;
+  if (tab !== 'chat' && answered > seenAnswers) $('badge').classList.add('show');
+  if (tab === 'chat') seenAnswers = answered;
+}
+
+// סרגל צף על טקסט שנבחר
+const tb = $('seltb'); let selInfo = null;
+function hideTb() { tb.classList.remove('show'); selInfo = null; }
+function onSelect() {
+  const sel = window.getSelection();
+  const text = sel && !sel.isCollapsed ? norm(sel.toString()) : '';
+  if (text.length < 3) { hideTb(); return; }
+  const range = sel.getRangeAt(0);
+  const host = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+  if (!host || !host.closest('#transcript, #notes, #chatlog')) { hideTb(); return; }
+  const holder = host.closest('[data-clock]') || (range.startContainer.parentElement || host).closest('[data-clock]');
+  selInfo = { text, clock: holder ? holder.dataset.clock : '' };
+  const r = range.getBoundingClientRect();
+  tb.classList.add('show');
+  const w = tb.offsetWidth, h = tb.offsetHeight;
+  const below = r.top - h - 10 < 70;
+  tb.classList.toggle('below', below);
+  tb.style.top = (below ? r.bottom + 10 : r.top - h - 10) + 'px';
+  tb.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+}
+document.addEventListener('mouseup', e => { if (!tb.contains(e.target)) setTimeout(onSelect, 0); });
+document.addEventListener('keyup', e => { if (e.shiftKey) onSelect(); });
+document.addEventListener('touchend', () => setTimeout(onSelect, 250));
+tb.addEventListener('mousedown', e => e.preventDefault());   // שלא תיעלם הבחירה בלחיצה
+tb.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || !selInfo) return;
+  const { text, clock } = selInfo;
+  if (b.dataset.act === 'mark') mark(text, clock);
+  else askAbout(clock, text, b.dataset.act === 'explain');
+  window.getSelection().removeAllRanges(); hideTb();
+});
+document.querySelectorAll('.scroll').forEach(s => s.addEventListener('scroll', () => { if (tb.classList.contains('show')) hideTb(); }, { passive: true }));
+
+// חיפוש בתמליל (הדגשה בלי לשנות את הטקסט)
+let found = [], cur = -1;
+function runFind(keepPos) {
+  const q = $('find').value.trim();
+  found = [];
+  if (window.CSS && CSS.highlights) { CSS.highlights.delete('find'); CSS.highlights.delete('find-cur'); }
+  if (q.length < 2) { $('findn').textContent = ''; cur = -1; return; }
+  const walker = document.createTreeWalker($('transcript'), NodeFilter.SHOW_TEXT, {
+    acceptNode: n => n.parentElement.closest('.acts, .ts, .why') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const ql = q.toLowerCase();
+  for (let n; (n = walker.nextNode());) {
+    const t = n.data.toLowerCase(); let i = 0;
+    while ((i = t.indexOf(ql, i)) >= 0) { const r = new Range(); r.setStart(n, i); r.setEnd(n, i + q.length); found.push(r); i += q.length; }
+  }
+  if (!keepPos) cur = found.length ? 0 : -1; else cur = Math.min(cur, found.length - 1);
+  paintFind();
+}
+function paintFind() {
+  $('findn').textContent = found.length ? `${cur + 1}/${found.length}` : 'אין';
+  if (!(window.CSS && CSS.highlights)) return;
+  CSS.highlights.set('find', new Highlight(...found));
+  if (cur >= 0) {
+    CSS.highlights.set('find-cur', new Highlight(found[cur]));
+    $('follow').checked = false;
+    found[cur].startContainer.parentElement.scrollIntoView({ block: 'center' });
+  }
+}
+$('find').addEventListener('input', () => runFind(false));
+$('find').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && found.length) { e.preventDefault(); cur = (cur + (e.shiftKey ? -1 : 1) + found.length) % found.length; paintFind(); }
+  if (e.key === 'Escape') { $('find').value = ''; runFind(false); }
+});
+
+// קיצורי מקלדת: "/" לשאלה, Esc לסגירת הסרגל
+document.addEventListener('keydown', e => {
+  const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+  if (e.key === '/' && !typing) { e.preventDefault(); showTab('chat', true); }
+  if (e.key === 'Escape') { hideTb(); if (document.activeElement === $('q')) $('q').blur(); }
+});
+
+// מעקב אחרי הסוף: נכבה לבד כשגוללים למעלה, וחוזר כשחוזרים לסוף
+$('tscroll').addEventListener('scroll', () => {
+  const s = $('tscroll'); const atBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 60;
+  if (atBottom !== $('follow').checked) $('follow').checked = atBottom;
+}, { passive: true });
+
+const clock = s => { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ':' : '') + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0'); };
+const STATE = { recording: 'מקליט', transcribe: 'מסיים לתמלל', summarize: 'כותב סיכום סופי', done: 'הסתיים', error: 'נעצר' };
+
+let USER = '';   // השם מהפרופיל – מי שמדבר במיקרופון של המחשב הזה
+const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const whoClass = w => w.includes('מרצה') ? 'lect' : (USER && w === USER) ? 'me' : w.includes('לא ברור') ? 'unk' : 'oth';
+const chip = w => `<span class="who ${whoClass(w)}">${esc(w)}</span>`;
+function makePara(text) {
+  const p = document.createElement('p');
+  const c = firstT(text);
+  if (c) { p.dataset.t = secs(c); p.dataset.clock = c; }
+  p.dataset.key = norm(stripT(text));
+  // "[20:15] **המרצה:** ..." ← תווית דובר צבעונית אחרי השעה
+  let body = text, who = null;
+  const m = body.match(/^(\[\d\d:\d\d(?::\d\d)?\])\s*\*\*([^*\n]{1,30}?):\*\*\s*/);
+  if (m) { who = m[2].trim(); body = m[1] + ' ' + body.slice(m[0].length); p.dataset.who = who; }
+  p.dataset.key = norm(stripT(body));   // בלי תווית הדובר – כך הסימון תואם גם לטקסט שנבחר
+  let html = inline(body).replace(/\n/g, '<br>');
+  if (who) html = html.replace(/(<button type="button" class="ts"[^>]*>[^<]*<\/button>)/, '$1' + chip(who));
+  p.innerHTML = html +
+    '<span class="acts"><button type="button" class="act star" aria-pressed="false" aria-label="סמן כחשוב">☆</button>' +
+    '<button type="button" class="act ask" aria-label="שאל את העוזר על הקטע הזה">שאל</button></span>';
+  return p;
+}
+
+let shown = 0, lastRaw = '', lastNotes = null, lastKey = '', lastRev = 0;
+async function tick() {
+  let st;
+  try { st = await (await fetch('/state', { cache: 'no-store' })).json(); }
+  catch (e) { $('status').innerHTML = '<span>חלון התוכנה סגור. פתח את "הקלטת שיעור" כדי לראות את השיעור.</span>'; return; }
+  if (!st.active) {
+    $('course').textContent = 'אין שיעור פעיל';
+    $('topic').textContent = 'כדי להתחיל, לחץ על "התחל הקלטה" בחלון התוכנה';
+    $('clock').className = 'clock'; $('state').textContent = 'ממתין'; $('time').textContent = ''; $('status').innerHTML = '';
+    return;
+  }
+  const L = st.live || {};
+  USER = st.user || USER;
+  $('course').textContent = st.course;
+  $('topic').textContent = [st.topic, st.started ? 'התחיל ב-' + st.started : st.date].filter(Boolean).join('   ');
+  document.title = (st.recording ? '● ' : '') + st.course;
+  $('clock').className = 'clock' + (st.recording ? ' rec' : '');
+  $('state').textContent = STATE[st.phase] || '';
+  $('time').textContent = st.recording ? clock(st.elapsed) : '';
+
+  const parts = [];
+  if (st.recording) parts.push(st.mic_on ? 'מקליט את הזום ואותך' : 'מקליט את הזום, בלי המיקרופון שלך');
+  else parts.push(esc(st.status || ''));
+  if (L.minutes) parts.push(`תומללו <b>${L.minutes}</b> דקות`);
+  if (L.live_on) {
+    parts.push('עוזר חכם: <b>' + esc(L.live_status || '') + '</b>');
+    parts.push(L.digest_ready ? 'חומר הקורס נטען' : 'קורא את חומר הקורס…');
+  } else parts.push('העוזר החכם כבוי, מוצג תמליל גולמי');
+  if (L.cost !== null && L.cost !== undefined) parts.push(`עלות השיעור עד עכשיו: <b>$${Number(L.cost).toFixed(2)}</b>`);
+  if ((L.last_fixes || []).length) parts.push('תוקן לאחור: <b class="fixed">' + L.last_fixes.map(esc).join('، ').replace(/، /g, '   ') + '</b>');
+  const key = parts.join('|');
+  if (key !== lastKey) { lastKey = key; $('status').innerHTML = parts.map(p => `<span>${p}</span>`).join(''); }
+  $('upd').textContent = L.live_updated ? 'עודכן ב-' + L.live_updated : '';
+
+  const done = $('done');
+  if (st.phase === 'done') { done.className = 'done'; done.style.display = 'block'; done.textContent = 'השיעור נגמר. הסיכום הסופי נשמר בתיקיית הקורס בדרייב, בתיקייה "זום".'; }
+  else if (st.phase === 'error') { done.className = 'done err'; done.style.display = 'block'; done.textContent = st.status; }
+  else done.style.display = 'none';
+
+  // תמליל: פסקאות חדשות מתווספות בלבד, כדי שהקריאה לא תקפוץ
+  const corr = L.corrected || [], pend = L.pending || [];
+  const box = $('transcript'), sc = $('tscroll');
+  let changed = false;
+  const rev = L.rev || 0;
+  if (corr.length < shown || rev !== lastRev || (shown === 0 && box.querySelector('.empty'))) {
+    box.innerHTML = ''; shown = 0; lastRaw = ''; lastRev = rev;   // תיקון לאחור: מציירים מחדש את כל התמליל
+  }
+  for (; shown < corr.length; shown++) {
+    const p = makePara(corr[shown]);
+    if (shown > 0) p.classList.add('fresh');
+    const raw = box.querySelector('.raw');
+    raw ? box.insertBefore(p, raw) : box.appendChild(p);
+    changed = true;
+  }
+  const rawKey = pend.join('\n');
+  if (rawKey !== lastRaw) {
+    lastRaw = rawKey; changed = true;
+    let r = box.querySelector('.raw');
+    if (!pend.length) { if (r) r.remove(); }
+    else {
+      if (!r) { r = document.createElement('div'); r.className = 'raw'; box.appendChild(r); }
+      r.innerHTML = `<div class="why">${L.live_on ? 'עוד לא עבר תיקון. Claude יסדר את זה בעדכון הבא.' : 'תמליל גולמי'}</div>` +
+        pend.map(x => { const c = firstT(x); return `<div${c ? ` data-t="${secs(c)}" data-clock="${c}"` : ''}>` +
+          (USER ? inline(x).replace(new RegExp('(</button>)\\s*\\(' + reEsc(USER) + '\\)\\s*'), '$1' + chip(USER)) : inline(x)) + '</div>'; }).join('');
+    }
+  }
+  if (!corr.length && !pend.length && !box.querySelector('.empty'))
+    box.innerHTML = '<div class="empty">התמליל יתחיל להופיע אחרי חצי הדקה הראשונה של השיעור.</div>';
+  if (changed) {
+    applyMarks();
+    if ($('find').value.trim().length >= 2) runFind(true);
+    if ($('follow').checked) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+  }
+
+  if ((L.notes || '') !== lastNotes) {
+    lastNotes = L.notes || '';
+    $('notes').innerHTML = lastNotes ? md(lastNotes)
+      : `<div class="empty">${L.live_on ? 'הסיכום החי וההצלבות לחומר הקורס יופיעו אחרי כמה דקות של שיעור.' : 'העוזר החכם כבוי בשיעור הזה, לכן אין סיכום חי.'}</div>`;
+  }
+  renderMarks(L.marks || []);
+  LIVE_OFF = !L.live_on;
+  renderChat(L.chat || []);
+}
+showTab(location.hash === '#chat' ? 'chat' : location.hash === '#notes' ? 'notes' : (localStorage.getItem('tab') || 'notes'));
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>

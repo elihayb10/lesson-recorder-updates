@@ -1,0 +1,11 @@
+{
+    "version":  "1.1.0",
+    "min_installer":  "1.1.0",
+    "notes":  "עדכון אוטומטי: מעכשיו התוכנה מתעדכנת לבד בכל פתיחה.",
+    "files":  {
+                  "lesson_core.py":  "0fad0c8b206168b12afef5830abd26d8ee541d7f3d0e9f5bd63b11792d75d500",
+                  "lesson_recorder.pyw":  "865ba72114c49c6a207c560e7e61244432e434e2e1375ecc5ae9d9587c3a104d",
+                  "live_view.html":  "55a574c628da0474b7f474d06b151ce924f569b1dbf56ec3872e819e13bd9c4f"
+              },
+    "published":  "2026-11-30T18:10:31"
+}
