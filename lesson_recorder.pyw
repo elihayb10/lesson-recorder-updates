@@ -11,15 +11,31 @@ import lesson_core as core
 SETTINGS = os.path.join(core.WORK_ROOT, 'settings.json')
 RLM = '‏'   # סימן כיוון: שומר סימני פיסוק בסוף משפט עברי בצד הנכון
 
-BG, CARD, INK, MUTED, LINE = '#F4F5F7', '#FFFFFF', '#1F2328', '#6E7781', '#D8DEE4'
-HEAD, HEAD_SUB = '#1B2430', '#9AA4B2'
+BG, CARD, INK, MUTED, LINE = '#EEF0F6', '#FFFFFF', '#171B2E', '#687086', '#E1E4EE'
+ACCENT, ACCENT_H, ACCENT_SOFT, ACCENT_SOFT_H = '#4338CA', '#3730A3', '#EEF0FF', '#E0E3FF'
 AMBER, AMBER_H = '#B7791F', '#946200'
-SOFT, SOFT_H = '#EEF1F4', '#E1E6EB'
-GREEN, GREEN_H, GREEN_SOFT = '#1A7F37', '#116329', '#E9F5EC'
-RED, RED_H = '#CF222E', '#A40E26'
-BLUE, BLUE_H = '#0969DA', '#0757B5'
-HOVER, OFF, DISABLED = '#F0F2F5', '#C4CCD4', '#AEB6BF'
-F, FB = 'Segoe UI', 'Segoe UI Semibold'
+SOFT, SOFT_H = '#F1F3F8', '#E5E8F0'
+GREEN, GREEN_H, GREEN_SOFT = '#15803D', '#116530', '#EAF6EE'
+RED, RED_H = '#E5484D', '#C9363B'
+BLUE, BLUE_H = ACCENT, ACCENT_H
+HOVER, OFF, DISABLED = '#F6F7FB', '#CDD2DE', '#B3B9C8'
+F, FB, FL = 'Segoe UI', 'Segoe UI Semibold', 'Segoe UI Light'
+_FONTS = {}
+
+
+def font_px(spec, text):
+    """רוחב טקסט בפיקסלים (למרכוז טקסט עם סמל בכפתור)."""
+    import tkinter.font as tkf
+    if spec not in _FONTS:
+        _FONTS[spec] = tkf.Font(family=spec[0], size=spec[1])
+    return _FONTS[spec].measure(text)
+
+
+def mix(c1, c2, t):
+    """ערבוב שני צבעים: t=0 הראשון, t=1 השני."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02x%02x%02x' % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
 def keep_awake(on):
@@ -55,13 +71,50 @@ def rrect(c, x1, y1, x2, y2, r, **kw):
 
 # ---------- רכיבים ----------
 
+class RoundCard(tk.Canvas):
+    """כרטיס עם פינות מעוגלות. התוכן נכנס ל-self.inner, והגובה מתעדכן לבד לפי התוכן."""
+
+    def __init__(self, master, s, pad=12, padx=None, radius=16, fill=CARD, outline=LINE):
+        super().__init__(master, width=int(40 * s), height=int(20 * s), bg=master['bg'], highlightthickness=0, bd=0)
+        self.s, self.fill, self.outline, self.radius = s, fill, outline, radius
+        self.px, self.py = int((pad if padx is None else padx) * s), int(pad * s)
+        self.inner = tk.Frame(self, bg=fill)
+        self.win = self.create_window(self.px, self.py, window=self.inner, anchor='nw')
+        self.bind('<Configure>', self._on_canvas)
+        self.inner.bind('<Configure>', self._on_inner)
+
+    def _on_canvas(self, e):
+        self.itemconfig(self.win, width=max(1, e.width - 2 * self.px))
+        self.redraw()
+
+    def _on_inner(self, e):
+        h = self.inner.winfo_reqheight() + 2 * self.py
+        if h != int(float(self['height'])):
+            self.config(height=h)
+        self.redraw()
+
+    def set_outline(self, color):
+        self.outline = color
+        self.redraw()
+
+    def redraw(self):
+        self.delete('shape')
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 4:
+            return
+        rrect(self, 1, 1, w - 1, h - 1, self.radius * self.s, fill=self.fill, outline=self.outline,
+              width=max(1, round(self.s)), tags='shape')
+        self.tag_lower('shape')
+
+
 class RoundButton(tk.Canvas):
-    def __init__(self, master, s, text, color, hover, command, height=52, size=14, fg='white', border=None):
+    def __init__(self, master, s, text, color, hover, command, height=52, size=14, fg='white', border=None,
+                 icon=None, pill=False):
         # width קטן: הרוחב בפועל נקבע לפי fill/expand, ולא לפי ברירת המחדל של Canvas שמנפחת את החלון
         super().__init__(master, width=int(40 * s), height=int(height * s), bg=master['bg'],
                          highlightthickness=0, bd=0, cursor='hand2')
         self.s, self.text, self.color, self.hover_c, self.fg = s, text, color, hover, fg
-        self.size, self.command, self.border = size, command, border
+        self.size, self.command, self.border, self.icon, self.pill = size, command, border, icon, pill
         self.enabled, self.hover, self.pressed = True, False, False
         self.bind('<Configure>', lambda e: self.draw())
         self.bind('<Enter>', lambda e: self._h(True))
@@ -86,13 +139,19 @@ class RoundButton(tk.Canvas):
         self.hover = v
         self.draw()
 
-    def set(self, text=None, color=None, hover=None, enabled=None):
+    def set(self, text=None, color=None, hover=None, enabled=None, icon='keep', fg=None, border='keep'):
         if text is not None:
             self.text = text
         if color is not None:
             self.color = color
         if hover is not None:
             self.hover_c = hover
+        if icon != 'keep':
+            self.icon = icon
+        if fg is not None:
+            self.fg = fg
+        if border != 'keep':
+            self.border = border
         if enabled is not None:
             self.enabled = enabled
             self.config(cursor='hand2' if enabled else 'arrow')
@@ -100,80 +159,121 @@ class RoundButton(tk.Canvas):
 
     def draw(self):
         self.delete('all')
-        w, h = self.winfo_width(), self.winfo_height()
+        w, h, s = self.winfo_width(), self.winfo_height(), self.s
         if w < 4:
             return
-        col = (self.hover_c if self.hover else self.color) if self.enabled else DISABLED
-        k = (2 * self.s) if self.pressed else 0          # כמו scale(0.97) באתר
-        rrect(self, 1 + k, 1 + k, w - 1 - k, h - 1 - k, 12 * self.s, fill=col, outline=self.border or col)
-        fg = self.fg if self.enabled or self.fg == 'white' else MUTED
-        self.create_text(w / 2, h / 2, text=self.text, fill=fg, font=(FB, self.size - (1 if self.pressed else 0)))
+        col = (self.hover_c if self.hover else self.color) if self.enabled else mix(DISABLED, '#FFFFFF', 0.35)
+        k = 1.5 * s if self.pressed else 0          # כמו scale(0.97) באתר
+        r = (h / 2) if self.pill else 12 * s
+        rrect(self, 1 + k, 1 + k, w - 1 - k, h - 1 - k, r - k, fill=col, outline=self.border or col,
+              width=max(1, round(s)))
+        fg = self.fg if self.enabled else ('white' if self.fg == 'white' else DISABLED)
+        spec = (FB, self.size)
+        tw = font_px(spec, self.text)
+        isz = self.size * 1.05 * s if self.icon else 0
+        gap = 9 * s if self.icon else 0
+        x0 = w / 2 - (tw + gap + isz) / 2                  # טקסט משמאל, הסמל מימינו (מימין לשמאל)
+        self.create_text(x0 + tw / 2, h / 2, text=self.text, fill=fg, font=spec)
+        if self.icon:
+            self._icon(x0 + tw + gap + isz / 2, h / 2, isz, fg)
+
+    def _icon(self, cx, cy, a, fg):
+        if self.icon == 'rec':
+            r = a * 0.4
+            self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=fg, outline=fg)
+        elif self.icon == 'pause':
+            bw = a * 0.24
+            for dx in (-a * 0.2, a * 0.2):
+                rrect(self, cx + dx - bw / 2, cy - a * 0.38, cx + dx + bw / 2, cy + a * 0.38, bw / 2, fill=fg, outline=fg)
+        elif self.icon == 'play':
+            self.create_polygon(cx - a * 0.3, cy - a * 0.4, cx - a * 0.3, cy + a * 0.4, cx + a * 0.4, cy,
+                                fill=fg, outline=fg, joinstyle='round')
+        elif self.icon == 'stop':
+            q = a * 0.34
+            rrect(self, cx - q, cy - q, cx + q, cy + q, q * 0.35, fill=fg, outline=fg)
 
 
 class Switch(tk.Canvas):
     def __init__(self, master, s, value, command):
-        super().__init__(master, width=int(44 * s), height=int(24 * s), bg=master['bg'],
+        super().__init__(master, width=int(46 * s), height=int(26 * s), bg=master['bg'],
                          highlightthickness=0, bd=0, cursor='hand2')
         self.s, self.value, self.command, self.enabled = s, value, command, True
+        self.pos = 1.0 if value else 0.0          # 0 = כבוי, 1 = פועל; זז בהדרגה בלחיצה
         self.bind('<Button-1>', lambda e: self.toggle())
         self.draw()
 
     def draw(self):
         self.delete('all')
         w, h, s = int(self['width']), int(self['height']), self.s
-        col = (GREEN if self.value else OFF) if self.enabled else '#E1E5EA'
+        col = mix(OFF, ACCENT, self.pos) if self.enabled else '#E4E7EE'
         rrect(self, 1, 1, w - 1, h - 1, h / 2, fill=col, outline=col)
         pad = 3 * s
         d = h - 2 * pad
-        x = pad if self.value else w - pad - d          # מימין לשמאל: "פועל" = העיגול בצד שמאל
+        x = (w - pad - d) + ((pad) - (w - pad - d)) * self.pos   # מימין לשמאל: "פועל" = העיגול בצד שמאל
         self.create_oval(x, pad, x + d, pad + d, fill='white', outline='white')
+
+    def _animate(self):
+        target = 1.0 if self.value else 0.0
+        if abs(self.pos - target) < 0.01:
+            self.pos = target
+            self.draw()
+            return
+        self.pos += (target - self.pos) * 0.45
+        self.draw()
+        self.after(16, self._animate)
 
     def toggle(self):
         if not self.enabled:
             return
         self.value = not self.value
-        self.draw()
+        self._animate()
         self.command(self.value)
 
     def set_enabled(self, en):
         self.enabled = en
         self.config(cursor='hand2' if en else 'arrow')
+        self.pos = 1.0 if self.value else 0.0
         self.draw()
 
 
-class Tile(tk.Frame):
+class Tile(tk.Canvas):
     """כרטיס קורס שלוחצים עליו."""
 
     def __init__(self, master, s, text, on_click):
-        super().__init__(master, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE,
-                         highlightcolor=LINE, cursor='hand2')
-        self.text, self.selected, self.enabled, self.hover = text, False, True, False
-        self.dot = tk.Label(self, text='○', font=(F, 11), bg=CARD, fg=MUTED)
-        self.dot.pack(side='right', padx=(0, int(9 * s)))
-        self.lbl = tk.Label(self, text=text, font=(F, 11), bg=CARD, fg=INK, anchor='e', justify='right')
-        self.lbl.pack(side='right', fill='both', expand=True, pady=int(8 * s), padx=(int(6 * s), int(4 * s)))
-        # רוחב שבירה קבוע (חצי מרוחב התוכן). לא לפי <Configure> – זה יוצר לולאה שמכווצת את החלון
-        self.lbl.config(wraplength=int(150 * s))
-        for w in (self, self.dot, self.lbl):
-            w.bind('<Button-1>', lambda e: self.enabled and on_click(text))
-            w.bind('<Enter>', lambda e: self._h(True))
-            w.bind('<Leave>', lambda e: self._h(False))
+        super().__init__(master, width=int(40 * s), height=int(46 * s), bg=master['bg'],
+                         highlightthickness=0, bd=0, cursor='hand2')
+        self.s, self.text, self.selected, self.enabled, self.hover = s, text, False, True, False
+        self.bind('<Configure>', lambda e: self.style())
+        self.bind('<Button-1>', lambda e: self.enabled and on_click(text))
+        self.bind('<Enter>', lambda e: self._h(True))
+        self.bind('<Leave>', lambda e: self._h(False))
 
     def _h(self, v):
         self.hover = v
         self.style()
 
     def style(self):
+        self.delete('all')
+        w, h, s = self.winfo_width(), self.winfo_height(), self.s
+        self.config(cursor='hand2' if self.enabled else 'arrow')
+        if w < 10:
+            return
         if self.selected:
-            bg, border, dot, dfg, font = GREEN_SOFT, GREEN, '●', GREEN, (FB, 11)
+            fill, line, lw = ACCENT_SOFT, ACCENT, max(1, round(1.5 * s))
         else:
-            bg = HOVER if (self.hover and self.enabled) else CARD
-            border, dot, dfg, font = LINE, '○', MUTED, (F, 11)
+            fill, line, lw = (HOVER if (self.hover and self.enabled) else CARD), LINE, max(1, round(s))
+        rrect(self, 1, 1, w - 1, h - 1, 12 * s, fill=fill, outline=line, width=lw)
+        r, cx, cy = 7 * s, w - 17 * s, h / 2
+        if self.selected:
+            self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=ACCENT, outline=ACCENT)
+            self.create_line(cx - r * 0.45, cy, cx - r * 0.1, cy + r * 0.38, cx + r * 0.5, cy - r * 0.35,
+                             fill='white', width=max(1.5, 1.6 * s), capstyle='round', joinstyle='round')
+        else:
+            self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=fill, outline=OFF if self.enabled else LINE,
+                             width=max(1, 1.4 * s))
         fg = INK if (self.enabled or self.selected) else DISABLED
-        self.config(bg=bg, highlightbackground=border, highlightcolor=border,
-                    cursor='hand2' if self.enabled else 'arrow')
-        self.dot.config(text=dot, bg=bg, fg=dfg if (self.enabled or self.selected) else DISABLED)
-        self.lbl.config(bg=bg, fg=fg, font=font)
+        self.create_text(w - 31 * s, cy, text=self.text, anchor='e', justify='right', width=w - 44 * s, fill=fg,
+                         font=(FB if self.selected else F, 10))
 
 
 # ---------- החלון ----------
@@ -203,20 +303,21 @@ class App:
             except Exception:
                 pass
 
-        # כותרת
-        head = tk.Frame(root, bg=HEAD, padx=P(20), pady=P(10))
+        # כותרת: בהירה, עם סימן ההקלטה ומספר הגרסה (כך רואים אם המחשב התעדכן)
+        head = tk.Frame(root, bg=BG, padx=P(22), pady=P(14))
         head.pack(fill='x')
-        ic = tk.Canvas(head, width=P(38), height=P(38), bg=HEAD, highlightthickness=0)
-        ic.pack(side='left')
-        ic.create_oval(P(3), P(3), P(35), P(35), fill=RED, outline=RED)
-        ic.create_oval(P(13), P(13), P(25), P(25), fill='white', outline='white')
-        ht = tk.Frame(head, bg=HEAD)
-        ht.pack(side='right')
-        tk.Label(ht, text='הקלטת שיעור', font=(FB, 17), bg=HEAD, fg='white').pack(anchor='e')
-        tk.Label(ht, text='מתמלל את הזום תוך כדי ושומר סיכום בתיקיית הקורס', font=(F, 9), bg=HEAD,
-                 fg=HEAD_SUB).pack(anchor='e')
+        ic = tk.Canvas(head, width=P(40), height=P(40), bg=BG, highlightthickness=0)
+        ic.pack(side='right')
+        ic.create_oval(P(2), P(2), P(38), P(38), fill=mix(RED, '#FFFFFF', 0.82), outline='')
+        ic.create_oval(P(10), P(10), P(30), P(30), fill=RED, outline='')
+        ht = tk.Frame(head, bg=BG)
+        ht.pack(side='right', padx=(0, P(10)))
+        tk.Label(ht, text='הקלטת שיעור', font=(FB, 16), bg=BG, fg=INK).pack(anchor='e')
+        tk.Label(ht, text='תמלול חי, סיכום ועוזר לכל שיעור בזום', font=(F, 9), bg=BG, fg=MUTED).pack(anchor='e')
+        self.ver_lbl = tk.Label(head, text='גרסה ' + core.app_version(), font=(F, 8), bg=BG, fg=MUTED)
+        self.ver_lbl.pack(side='left', anchor='n', pady=(P(4), 0))
 
-        body = tk.Frame(root, bg=BG, padx=P(20), pady=P(10))
+        body = tk.Frame(root, bg=BG, padx=P(20), pady=P(2))
         body.pack(fill='both', expand=True)
         tk.Frame(body, bg=BG, width=P(400), height=0).pack()   # רוחב קבוע
 
@@ -224,7 +325,7 @@ class App:
         self.sem = self.settings.get('semester')
         if not self.sem or not os.path.isdir(self.sem):
             self.sem = core.SEMESTER_DIR
-        self.q_lbl = tk.Label(body, text='איזה שיעור?' + RLM, font=(FB, 12), bg=BG, fg=INK)
+        self.q_lbl = tk.Label(body, text='איזה שיעור?' + RLM, font=(FB, 11), bg=BG, fg=INK)
         self.q_lbl.pack(anchor='e', pady=(0, P(6)))
         self.topic_lbl = tk.Label(body, text='', font=(F, 10), bg=BG, fg=MUTED)
         self.tiles_box = tk.Frame(body, bg=BG)
@@ -233,28 +334,31 @@ class App:
         self.tiles_box.columnconfigure(1, weight=1, uniform='c')
         self.tiles = {}
         self.course = None
-        self.newc = tk.Frame(body, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE,
-                             highlightcolor=BLUE)
+        self.newc = RoundCard(body, s, pad=5, padx=6, radius=12)
         self.newc.pack(fill='x', pady=(P(2), 0))
         self.cph = 'חיפוש או קורס חדש…' + RLM
-        self.add_btn = RoundButton(self.newc, s, '+ קורס חדש', GREEN, GREEN_H, self.add_course, height=34, size=10)
+        self.add_btn = RoundButton(self.newc.inner, s, '+ קורס חדש', ACCENT, ACCENT_H, self.add_course, height=34,
+                                   size=10)
         self.add_btn.config(width=P(110))
-        self.add_btn.pack(side='left', padx=P(5), pady=P(4))
-        self.cent = tk.Entry(self.newc, justify='right', font=(F, 11), relief='flat', bd=0, bg=CARD, fg=MUTED,
+        self.add_btn.pack(side='left')
+        self.cent = tk.Entry(self.newc.inner, justify='right', font=(F, 11), relief='flat', bd=0, bg=CARD, fg=MUTED,
                              insertbackground=INK)
-        self.cent.pack(side='right', fill='x', expand=True, padx=(0, P(10)), pady=P(6))
+        self.cent.pack(side='right', fill='x', expand=True, padx=(0, P(8)))
         self.cent.insert(0, self.cph)
         self.cent.bind('<FocusIn>', lambda e: self._cph(True))
         self.cent.bind('<FocusOut>', lambda e: self._cph(False))
         self.cent.bind('<KeyRelease>', lambda e: e.keysym != 'Return' and self.refresh_courses(self.course_text()))
         self.cent.bind('<Return>', lambda e: self.add_course())
+        self.cent.bind('<FocusIn>', lambda e: self.newc.set_outline(ACCENT), add='+')
+        self.cent.bind('<FocusOut>', lambda e: self.newc.set_outline(LINE), add='+')
 
         # מתגים
-        opts = self.opts = tk.Frame(body, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE)
-        opts.pack(fill='x', pady=(P(6), 0))
+        self.opts = RoundCard(body, s, pad=4, padx=4)
+        self.opts.pack(fill='x', pady=(P(10), 0))
+        opts = self.opts.inner
         self.mic_sw = self._switch_row(opts, 'להקליט גם אותי', 'המיקרופון שלך, גם כשאתה על השתק בזום',
                                        self.settings.get('mic', True), self.on_mic)
-        tk.Frame(opts, bg=LINE, height=1).pack(fill='x', padx=P(12))
+        tk.Frame(opts, bg=LINE, height=max(1, round(s))).pack(fill='x', padx=P(10))
         self.ai = core.ai_ready()
         self.live_sw = self._switch_row(opts, 'עוזר חכם',
                                         'מתקן את התמליל, סיכום חי והצלבה עם חומר הקורס' if self.ai else
@@ -265,66 +369,69 @@ class App:
 
         # נושא
         self.ph = 'נושא השיעור (לא חובה)'
-        ef = self.ef = tk.Frame(body, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE,
-                                highlightcolor=BLUE)
-        ef.pack(fill='x', pady=(P(12), 0))
-        self.topic = tk.Entry(ef, justify='right', font=(F, 12), relief='flat', bd=0, bg=CARD, fg=MUTED,
+        ef = self.ef = RoundCard(body, s, pad=10, padx=14, radius=12)
+        ef.pack(fill='x', pady=(P(10), 0))
+        self.topic = tk.Entry(ef.inner, justify='right', font=(F, 11), relief='flat', bd=0, bg=CARD, fg=MUTED,
                               insertbackground=INK)
-        self.topic.pack(fill='x', padx=P(12), pady=P(9))
+        self.topic.pack(fill='x')
         self.topic.insert(0, self.ph)
         self.topic.bind('<FocusIn>', self._ph_in)
         self.topic.bind('<FocusOut>', self._ph_out)
+        self.topic.bind('<FocusIn>', lambda e: self.ef.set_outline(ACCENT), add='+')
+        self.topic.bind('<FocusOut>', lambda e: self.ef.set_outline(LINE), add='+')
 
         # כפתור ראשי
-        self.btn = RoundButton(body, s, 'התחל הקלטה', GREEN, GREEN_H, self.toggle, height=56, size=15)
+        self.btn = RoundButton(body, s, 'התחל הקלטה', RED, RED_H, self.toggle, height=56, size=14, icon='rec',
+                               pill=True)
         self.btn.pack(fill='x', pady=(P(14), 0))
 
         # כרטיס חי (מופיע מתחילת ההקלטה)
-        self.live_card = tk.Frame(body, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE,
-                                  padx=P(14), pady=P(12))
-        top = tk.Frame(self.live_card, bg=CARD)
+        self.live_card = RoundCard(body, s, pad=16, radius=20)
+        card = self.live_card.inner
+        top = tk.Frame(card, bg=CARD)
         top.pack(fill='x')
-        self.timer = tk.Label(top, text='00:00:00', font=(FB, 24), bg=CARD, fg=INK)
+        self.timer = tk.Label(top, text='00:00:00', font=(FL, 28), bg=CARD, fg=INK)
         self.timer.pack(side='left')
         st = tk.Frame(top, bg=CARD)
-        st.pack(side='right', pady=P(6))
+        st.pack(side='right', pady=P(10))
         self.state_dot = tk.Canvas(st, width=P(12), height=P(12), bg=CARD, highlightthickness=0)
         self.state_dot.pack(side='right', padx=(P(6), 0))
-        self.state_lbl = tk.Label(st, text='מקליט', font=(FB, 12), bg=CARD, fg=RED)
+        self.state_lbl = tk.Label(st, text='מקליט', font=(FB, 11), bg=CARD, fg=RED)
         self.state_lbl.pack(side='right')
-        self.meter = tk.Canvas(self.live_card, width=P(40), height=P(36), bg=CARD, highlightthickness=0)
+        self.meter = tk.Canvas(card, width=P(40), height=P(40), bg=CARD, highlightthickness=0)
         self.meter.pack(fill='x', pady=(P(6), P(4)))
         # שליטה בהקלטה: סיום, השהיה, ומחיקה (כשהתחילו בטעות)
-        self.ctrl = tk.Frame(self.live_card, bg=CARD)
+        self.ctrl = tk.Frame(card, bg=CARD)
         self.ctrl.pack(fill='x', pady=(P(4), P(2)))
-        self.stop_btn = RoundButton(self.ctrl, s, 'סיים שיעור', RED, RED_H, self.finish, height=46, size=13)
+        self.stop_btn = RoundButton(self.ctrl, s, 'סיים שיעור', RED, RED_H, self.finish, height=46, size=12,
+                                    icon='stop', pill=True)
         self.stop_btn.pack(side='right', fill='x', expand=True)
-        self.pause_btn = RoundButton(self.ctrl, s, 'השהה', SOFT, SOFT_H, self.toggle_pause, height=46, size=13,
-                                     fg=INK, border=LINE)
+        self.pause_btn = RoundButton(self.ctrl, s, 'השהה', SOFT, SOFT_H, self.toggle_pause, height=46, size=12,
+                                     fg=INK, border=LINE, icon='pause', pill=True)
         self.pause_btn.pack(side='right', fill='x', expand=True, padx=(0, P(8)))
-        self.discard_lbl = tk.Label(self.live_card, text='התחלתי בטעות – בטל ומחק את ההקלטה', font=(F, 9, 'underline'),
+        self.discard_lbl = tk.Label(card, text='התחלתי בטעות – בטל ומחק את ההקלטה', font=(F, 9, 'underline'),
                                     bg=CARD, fg=MUTED, cursor='hand2')
-        self.discard_lbl.pack(anchor='e', pady=(P(2), 0))
+        self.discard_lbl.pack(anchor='e', pady=(P(6), 0))
         self.discard_lbl.bind('<Button-1>', lambda e: self.discard())
-        self.steps = tk.Canvas(self.live_card, width=P(40), height=P(52), bg=CARD, highlightthickness=0)
+        self.steps = tk.Canvas(card, width=P(40), height=P(40), bg=CARD, highlightthickness=0)
         self.steps.pack(fill='x', pady=(P(4), 0))
         self.steps.bind('<Configure>', lambda e: self.draw_steps(self._step, self._step_err))
         self._step, self._step_err = 0, False
-        self.status = tk.Label(self.live_card, text='', font=(F, 10), bg=CARD, fg=MUTED, justify='right', anchor='e')
+        self.status = tk.Label(card, text='', font=(F, 10), bg=CARD, fg=MUTED, justify='right', anchor='e')
         self.status.pack(fill='x', pady=(P(6), 0))
-        self.status.config(wraplength=P(368))   # רוחב קבוע: רוחב התוכן פחות השוליים של הכרטיס
-        self.view_btn = RoundButton(self.live_card, s, 'תצוגה חיה: תמליל וסיכום', BLUE, BLUE_H, self.open_view,
-                                    height=42, size=12)
+        self.status.config(wraplength=P(360))   # רוחב קבוע: רוחב התוכן פחות השוליים של הכרטיס
+        self.view_btn = RoundButton(card, s, 'תצוגה חיה: תמליל וסיכום', ACCENT_SOFT, ACCENT_SOFT_H, self.open_view,
+                                    height=42, size=11, fg=ACCENT)
         self.view_btn.pack(fill='x', pady=(P(10), 0))
-        self.done_row = tk.Frame(self.live_card, bg=CARD)
-        self.open_sum = RoundButton(self.done_row, s, 'פתח את הסיכום', GREEN, GREEN_H,
-                                    lambda: self._open(self.pipe and self.pipe.summary_docx), height=42, size=12)
+        self.done_row = tk.Frame(card, bg=CARD)
+        self.open_sum = RoundButton(self.done_row, s, 'פתח את הסיכום', ACCENT, ACCENT_H,
+                                    lambda: self._open(self.pipe and self.pipe.summary_docx), height=42, size=11)
         self.open_sum.pack(side='right', fill='x', expand=True)
-        self.open_dir = RoundButton(self.done_row, s, 'פתח תיקייה', '#EEF1F4', '#E1E6EB',
-                                    lambda: self._open(self.pipe and self.pipe.lesson_dir), height=42, size=12,
+        self.open_dir = RoundButton(self.done_row, s, 'פתח תיקייה', SOFT, SOFT_H,
+                                    lambda: self._open(self.pipe and self.pipe.lesson_dir), height=42, size=11,
                                     fg=INK, border=LINE)
         self.open_dir.pack(side='right', fill='x', expand=True, padx=(0, P(8)))
-        self.del_lbl = tk.Label(self.live_card, text='מחק את השיעור הזה', font=(F, 9, 'underline'), bg=CARD, fg=MUTED,
+        self.del_lbl = tk.Label(card, text='מחק את השיעור הזה', font=(F, 9, 'underline'), bg=CARD, fg=MUTED,
                                 cursor='hand2')
         self.del_lbl.bind('<Button-1>', lambda e: self.delete_lesson())
 
@@ -366,7 +473,7 @@ class App:
     def _switch_row(self, parent, title, sub, value, command):
         P = lambda v: int(v * self.s)
         row = tk.Frame(parent, bg=CARD)
-        row.pack(fill='x', padx=P(12), pady=P(9))
+        row.pack(fill='x', padx=P(10), pady=P(8))
         sw = Switch(row, self.s, value, command)
         sw.pack(side='right')
         txt = tk.Frame(row, bg=CARD)
@@ -557,7 +664,7 @@ class App:
                 return
             core.save_profile({'name': name[:30], 'about': fields['about'].get().strip()[:80], 'gender': g.get()})
             d.destroy()
-        RoundButton(d, self.s, 'שמירה', GREEN, GREEN_H, ok, height=44, size=12).pack(fill='x', pady=(P(6), 0))
+        RoundButton(d, self.s, 'שמירה', ACCENT, ACCENT_H, ok, height=44, size=12, pill=True).pack(fill='x', pady=(P(6), 0))
         fields['name'].focus_set()
         d.bind('<Return>', lambda e: ok())
         d.protocol('WM_DELETE_WINDOW', lambda: None)   # חובה למלא פעם אחת
@@ -613,7 +720,7 @@ class App:
         self.after_done = False
         self.live_card.pack_forget()
         self.collapse(False)
-        self.btn.set(text='התחל הקלטה', color=GREEN, hover=GREEN_H, enabled=True)
+        self.btn.set(text='התחל הקלטה', color=RED, hover=RED_H, enabled=True, icon='rec')
         self.bg_status.config(text='')
 
     def finish(self, ask=True):
@@ -638,11 +745,9 @@ class App:
     def _pause_style(self):
         paused = bool(self.rec and self.rec.paused)
         if paused:
-            self.pause_btn.fg, self.pause_btn.border = 'white', None
-            self.pause_btn.set(text='המשך הקלטה', color=GREEN, hover=GREEN_H)
+            self.pause_btn.set(text='המשך הקלטה', color=GREEN, hover=GREEN_H, fg='white', border=None, icon='play')
         else:
-            self.pause_btn.fg, self.pause_btn.border = INK, LINE
-            self.pause_btn.set(text='השהה', color=SOFT, hover=SOFT_H)
+            self.pause_btn.set(text='השהה', color=SOFT, hover=SOFT_H, fg=INK, border=LINE, icon='pause')
 
     def _ctrl_enabled(self, en):
         self.stop_btn.set(enabled=en)
@@ -788,19 +893,19 @@ class App:
         c = self.meter
         c.delete('all')
         w, h = c.winfo_width(), c.winfo_height()
-        if w < 10:
-            return
-        if not any(self.levels):          # אין הקלטה – בלי קו מקווקו
+        if w < 10 or not any(self.levels):          # אין הקלטה – אין גל
             return
         n = self.levels.maxlen
         step = w / n
-        bw = max(2, step * 0.55)
+        bw = max(2, step * 0.5)
         for i, v in enumerate(self.levels):
             x = w - (i + 0.5) * step          # החדש מימין
-            bh = max(2 * self.s, v * (h - 4))
-            c.create_rectangle(x - bw / 2, h / 2 - bh / 2, x + bw / 2, h / 2 + bh / 2, fill=color, outline='')
+            bh = max(1.5 * self.s, v * (h - bw - 2))
+            col = mix(color, CARD, min(0.75, i / n * 0.9))
+            c.create_line(x, h / 2 - bh / 2, x, h / 2 + bh / 2, fill=col, width=bw, capstyle='round')
 
     def draw_steps(self, cur, err=False):
+        """פס התקדמות בארבעה חלקים: מקליט, מתמלל, מסכם, מוכן."""
         self._step, self._step_err = cur, err
         c, s = self.steps, self.s
         c.delete('all')
@@ -808,27 +913,23 @@ class App:
         if w < 10:
             return
         names = ['מקליט', 'מתמלל', 'מסכם', 'מוכן']
-        r = 11 * s
-        m = 26 * s     # מקום לתווית מתחת לעיגול הקיצוני
-        xs = [w - m - i * (w - 2 * m) / 3 for i in range(4)]
-        y = r + 3 * s
-        for i in range(3):
-            c.create_line(xs[i] - r, y, xs[i + 1] + r, y, fill=GREEN if i < cur else LINE, width=max(2, 2 * s))
-        for i, x in enumerate(xs):
+        gap, lw = 8 * s, 5 * s
+        seg = (w - 3 * gap - lw) / 4
+        y = 6 * s
+        for i in range(4):
+            x2 = w - lw / 2 - i * (seg + gap)
+            x1 = x2 - seg
             if i < cur or (i == cur == 3):
-                c.create_oval(x - r, y - r, x + r, y + r, fill=GREEN, outline=GREEN)
-                c.create_text(x, y, text='✓', fill='white', font=(FB, 10))
-                fg = GREEN
+                col, fg, fnt = ACCENT, INK, (F, 9)
             elif i == cur:
-                col = RED if err else (RED if cur == 0 else BLUE)
-                c.create_oval(x - r, y - r, x + r, y + r, fill=col, outline=col)
-                c.create_text(x, y, text=str(i + 1), fill='white', font=(FB, 9))
-                fg = col
+                col = RED if (err or cur == 0) else ACCENT
+                if not err and cur > 0 and self.pulse % 6 >= 3:      # השלב הנוכחי "נושם"
+                    col = mix(col, CARD, 0.45)
+                fg, fnt = (RED if err or cur == 0 else ACCENT), (FB, 9)
             else:
-                c.create_oval(x - r, y - r, x + r, y + r, fill=CARD, outline=LINE, width=max(1, 1.5 * s))
-                c.create_text(x, y, text=str(i + 1), fill=MUTED, font=(F, 9))
-                fg = MUTED
-            c.create_text(x, y + r + 11 * s, text=names[i], fill=fg, font=(F, 9))
+                col, fg, fnt = LINE, MUTED, (F, 9)
+            c.create_line(x1, y, x2, y, fill=col, width=lw, capstyle='round')
+            c.create_text(x2, y + 16 * s, text=names[i], anchor='e', fill=fg, font=fnt)
 
     def set_state_label(self, text, color, blink=False):
         self.state_lbl.config(text=text, fg=color)
@@ -909,7 +1010,10 @@ class App:
                 self.topic.delete(0, 'end')
                 self._ph_out(None)
                 self.live_sw.set_enabled(self.ai)
-                self.btn.set(text='שיעור חדש' if self.after_done else 'התחל הקלטה', color=GREEN, hover=GREEN_H, enabled=True)
+                if self.after_done:
+                    self.btn.set(text='שיעור חדש', color=ACCENT, hover=ACCENT_H, enabled=True, icon=None)
+                else:
+                    self.btn.set(text='התחל הקלטה', color=RED, hover=RED_H, enabled=True, icon='rec')
                 self.btn.pack(fill='x', pady=(int(14 * self.s), 0), before=self.live_card)
                 for w in (self.ctrl, self.discard_lbl):
                     w.pack_forget()

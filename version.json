@@ -1,11 +1,11 @@
 {
-    "version":  "1.2.0",
+    "version":  "1.2.1",
     "min_installer":  "1.1.0",
-    "notes":  "חדש: כפתור השהיה, ביטול ומחיקה של הקלטה שהתחילה בטעות, ושליטה בהקלטה גם מהתצוגה החיה.",
+    "notes":  "עיצוב חדש לחלון, ומספר הגרסה מופיע תמיד בפינה העליונה.",
     "files":  {
                   "lesson_core.py":  "6e85761d87a100304aec6aec0634ae15449a7b60d3840885303dedb4e126b774",
-                  "lesson_recorder.pyw":  "9d0308f08d0e9d023b5d9dbb98737c41bd06c6590b1730fed93113ef6f29b3c7",
+                  "lesson_recorder.pyw":  "0216beb8221e8a953e6da5feecf157b2fd77ec6802ea5aebdbb2905d0cca3f5f",
                   "live_view.html":  "e214a9c032e7de6825f949bd8582141029dac60415ada5ebaefe689a5cabe358"
               },
-    "published":  "2026-11-30T18:51:24"
+    "published":  "2026-11-30T19:00:56"
 }
