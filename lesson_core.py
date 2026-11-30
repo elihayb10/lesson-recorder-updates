@@ -316,6 +316,11 @@ class Recorder:
         self.mic_err = None
         self.finished = False
         self.t0 = None
+        self.paused = False
+        self.pauses = []          # [[שנייה בהקלטה, משך ההשהיה]] – כדי שהשעות בתמליל יישארו נכונות
+        self._pause_t = None
+        self._paused_total = 0.0
+        self.written = 0
 
     def start(self):
         ff = find_ffmpeg()
@@ -334,10 +339,34 @@ class Recorder:
         threading.Thread(target=self._mixer, daemon=True).start()
 
     def stop(self):
+        self.resume()
         self.stop_evt.set()
 
+    def pause(self):
+        """משהה את ההקלטה: מה שנשמע בזמן ההשהיה לא מוקלט ולא מתומלל."""
+        if not self.paused and self.t0 is not None and not self.stop_evt.is_set():
+            self._pause_t = time.time()
+            self.paused = True
+
+    def resume(self):
+        if self.paused:
+            dur = time.time() - self._pause_t
+            self.pauses.append([round(self.written / RATE, 2), round(dur, 2)])
+            self._paused_total += dur
+            self.paused = False
+            self.last_sound = time.time()
+            try:
+                with open(os.path.join(self.work, 'pauses.json'), 'w', encoding='utf-8') as f:
+                    json.dump(self.pauses, f)
+            except Exception:
+                pass
+
     def elapsed(self):
-        return 0 if self.t0 is None else time.time() - self.t0
+        """זמן הקלטה נטו (בלי השהיות)."""
+        if self.t0 is None:
+            return 0
+        now = self._pause_t if self.paused else time.time()
+        return now - self.t0 - self._paused_total
 
     def _capture(self, src):
         import pyaudiowpatch as pa
@@ -449,10 +478,16 @@ class Recorder:
                 self._drain(self.mic)
                 if not self.mic_on:
                     self.mic.buf = self.mic.buf[:0]
+                if self.paused and not stop:      # בהשהיה: זורקים את מה שנקלט ולא כותבים כלום
+                    self.loop.buf = self.loop.buf[:0]
+                    self.mic.buf = self.mic.buf[:0]
+                    self.level = 0.0
+                    time.sleep(0.1)
+                    continue
                 if stop:
                     n = min(RATE * 2, max(len(self.loop.buf), len(self.mic.buf)))
                 else:
-                    n = int((time.time() - self.t0 - self.LAT) * RATE) - written
+                    n = int((time.time() - self.t0 - self._paused_total - self.LAT) * RATE) - written
                 if n > 0:
                     a = self._take(self.loop, n)
                     b = self._take(self.mic, n)
@@ -470,6 +505,7 @@ class Recorder:
                         self.last_sound = time.time()
                     self.ff.stdin.write((y * 32767).astype('<i2').tobytes())
                     written += n
+                    self.written = written
                 if stop:
                     break
                 time.sleep(0.1)
@@ -496,15 +532,17 @@ class Recorder:
 # ---------- Claude ----------
 # הגדרות (אופציונלי): %LOCALAPPDATA%\lesson-recorder\claude.json
 #   {"live_model": "haiku", "ask_model": "haiku", "final_model": "sonnet", "live_every": 180}
-# מפתח API (אופציונלי): %LOCALAPPDATA%\lesson-recorder\claude_key.txt – אם קיים, כל הקריאות עוברות דרכו (--bare),
-# בלי התחברות לחשבון, והחיוב לפי שימוש בחשבון ה-API של בעל המפתח.
+# מפתח API (אופציונלי): %LOCALAPPDATA%\lesson-recorder\claude_key.txt – אם קיים, הקריאות עוברות ישירות ל-Claude API
+# (ספריית anthropic), על הקרדיט החודשי של מנוי Max. הקרדיט לא חל על Claude Code, ולכן לא משתמשים כאן ב-claude -p.
+# סדר העדיפות: Claude API (מפתח) ← Claude Code (מנוי מחובר) ← Gemini (חינם) ← תמליל בלבד.
 CFG_PATH = os.path.join(WORK_ROOT, 'claude.json')
 KEY_PATH = os.path.join(WORK_ROOT, 'claude_key.txt')
 USAGE_PATH = os.path.join(WORK_ROOT, 'usage.jsonl')
 
 
 def claude_cfg():
-    d = {'live_model': 'sonnet', 'ask_model': 'sonnet', 'final_model': None, 'live_every': 45}
+    d = {'live_model': 'sonnet', 'ask_model': 'sonnet', 'final_model': None, 'live_every': 45,
+         'monthly_cap_usd': 60, 'api_models': {}}
     try:
         with open(CFG_PATH, encoding='utf-8') as f:
             d.update(json.load(f))
@@ -526,9 +564,7 @@ _READY = {'t': 0, 'v': None}
 
 
 def claude_ready():
-    """האם יש חיבור ל-Claude: מפתח API, או Claude Code שמחובר לחשבון. נבדק לכל היותר פעם ב-10 דקות."""
-    if api_key():
-        return True
+    """האם Claude Code מחובר לחשבון (מנוי). נבדק לכל היותר פעם ב-10 דקות."""
     if _READY['v'] is not None and time.time() - _READY['t'] < 600:
         return _READY['v']
     ok = False
@@ -562,10 +598,7 @@ def run_claude(prompt, cwd, model=None, tools=None, timeout=900, purpose='', on_
     if model:
         cmd += ['--model', model]
     env = os.environ.copy()
-    key = api_key()
-    if key:
-        env['ANTHROPIC_API_KEY'] = key
-        cmd.append('--bare')
+    key = None
     r = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, text=True, encoding='utf-8',
                        errors='replace', creationflags=NO_WINDOW, timeout=timeout, env=env)
     try:
@@ -592,6 +625,148 @@ def run_claude(prompt, cwd, model=None, tools=None, timeout=900, purpose='', on_
     return out
 
 
+# ---------- Claude API ישיר ----------
+# איזה מודל לכל משימה (מחירים לדולר למיליון טוקנים, קלט/פלט):
+#   live   – תיקון התמליל וסיכום חי, כל דקה בערך: Haiku 5.5 ($0.10/$0.50). הרבה קריאות קטנות, צריך מהירות.
+#   ask    – העוזר שעונה על שאלות: Sonnet 5.5 ($2/$10). מעט קריאות, צריך הבנה טובה והצלבה לחומר.
+#   digest – תקציר חומר הקורס, פעם אחת לקורס: Sonnet 5.5. קורא את קבצי ה-PDF עצמם.
+#   final  – הסיכום הסופי, פעם אחת לשיעור: Opus 5.5 ($4/$20). זה התוצר שנשאר, שם האיכות הכי חשובה.
+# שיעור של 90 דקות יוצא בערך $0.5–$0.8. אפשר לשנות מודלים ב-claude.json: {"api_models": {"final": "claude-sonnet-5-5"}}
+API_MODELS = {'live': 'claude-haiku-5-5', 'ask': 'claude-sonnet-5-5', 'digest': 'claude-sonnet-5-5',
+              'final': 'claude-opus-5-5'}
+API_EFFORT = {'live': 'low', 'ask': 'medium', 'digest': 'medium', 'final': 'medium'}
+API_MAXTOK = {'live': 8000, 'ask': 4000, 'digest': 8000, 'final': 16000}
+API_PRICES = {'claude-haiku-5-5': (0.10, 0.50), 'claude-sonnet-5-5': (2.0, 10.0), 'claude-opus-5-5': (4.0, 20.0)}
+CACHE_SPLIT = '=== הסיכום החי'      # מה שלפני הסימן הזה (הנחיות + תקציר החומר) קבוע לאורך השיעור ונשמר במטמון
+_API_DOWN = {'t': 0, 'why': ''}
+_SPEND = {'t': 0, 'v': 0.0}
+
+
+def month_spend():
+    """כמה עלה החודש השימוש ב-Claude API מהמחשב הזה (לפי usage.jsonl)."""
+    if time.time() - _SPEND['t'] < 60:
+        return _SPEND['v']
+    ym, total = datetime.date.today().strftime('%Y-%m'), 0.0
+    try:
+        with open(USAGE_PATH, encoding='utf-8') as f:
+            for line in f:
+                if '"backend": "api"' in line and f'"t": "{ym}' in line:
+                    total += float(json.loads(line).get('cost_usd') or 0)
+    except Exception:
+        pass
+    _SPEND.update(t=time.time(), v=total)
+    return total
+
+
+def api_available():
+    if not api_key() or time.time() - _API_DOWN['t'] < 3600:
+        return False
+    try:
+        import anthropic  # noqa: F401
+    except Exception:
+        return False
+    return month_spend() < float(claude_cfg().get('monthly_cap_usd') or 0)
+
+
+def _api_down(why):
+    _API_DOWN.update(t=time.time(), why=why)
+    log(f'Claude API לא זמין לשעה הקרובה ({why}) – עוברים לגיבוי')
+
+
+def run_api(prompt, kind='live', purpose='', on_cost=None, docs=None, timeout=600):
+    """קריאה ישירה ל-Claude API. החלק הקבוע של הפרומפט נשמר במטמון (קריאה חוזרת עולה עשירית)."""
+    import anthropic
+    model = (claude_cfg().get('api_models') or {}).get(kind) or API_MODELS[kind]
+    client = anthropic.Anthropic(api_key=api_key(), timeout=timeout, max_retries=2)
+    i = prompt.find(CACHE_SPLIT)
+    stable, rest = (prompt[:i], prompt[i:]) if i > 0 else ('', prompt)
+    system = [{'type': 'text', 'text': LEAN_SYSTEM}]
+    if stable:
+        system.append({'type': 'text', 'text': stable, 'cache_control': {'type': 'ephemeral'}})
+    kw = dict(model=model, max_tokens=API_MAXTOK[kind], system=system,
+              messages=[{'role': 'user', 'content': list(docs or []) + [{'type': 'text', 'text': rest}]}],
+              output_config={'effort': API_EFFORT[kind]})
+    with_fallback = 'haiku' not in model     # אם המודל מסרב – השרת מריץ לבד מודל חלופי (לא קיים ב-Haiku)
+    try:
+        try:
+            if with_fallback:
+                resp = client.beta.messages.create(betas=['server-side-fallback-2026-07-01'], fallbacks='default', **kw)
+            else:
+                resp = client.messages.create(**kw)
+        except anthropic.BadRequestError as e:
+            if not with_fallback or 'credit balance' in str(e).lower():
+                raise
+            resp = client.messages.create(**kw)
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+        _api_down('המפתח לא תקין')
+        raise RuntimeError(f'Claude API: המפתח נדחה ({e.status_code})')
+    except anthropic.RateLimitError:
+        raise RuntimeError('Claude API: עומס זמני')
+    except anthropic.APIStatusError as e:
+        if 'credit balance' in str(e).lower():
+            _api_down('הקרדיט החודשי נגמר')
+            raise RuntimeError('הקרדיט החודשי של Claude נגמר')
+        log(f'claude api {e.status_code}: {str(e)[:300]}')
+        raise RuntimeError(f'Claude API החזיר שגיאה {e.status_code}')
+    except anthropic.APIConnectionError:
+        raise RuntimeError('Claude API: אין חיבור')
+    if resp.stop_reason == 'refusal':
+        raise RuntimeError('Claude סירב לבקשה')
+    out = ''.join(b.text for b in resp.content if b.type == 'text').strip()
+    if not out:
+        raise RuntimeError('Claude החזיר תשובה ריקה')
+    u = resp.usage
+    cw, cr = (u.cache_creation_input_tokens or 0), (u.cache_read_input_tokens or 0)
+    pin, pout = API_PRICES.get(resp.model, API_PRICES.get(model, (4.0, 20.0)))
+    cost = ((u.input_tokens or 0) + 1.25 * cw + 0.1 * cr) * pin / 1e6 + (u.output_tokens or 0) * pout / 1e6
+    try:
+        with open(USAGE_PATH, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'t': datetime.datetime.now().isoformat(timespec='seconds'), 'purpose': purpose,
+                                'model': resp.model, 'backend': 'api', 'cost_usd': round(cost, 5),
+                                'in_tokens': u.input_tokens, 'cache_write': cw, 'cache_read': cr,
+                                'out_tokens': u.output_tokens}, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+    _SPEND['v'] += cost
+    if on_cost:
+        on_cost(cost)
+    return out
+
+
+def course_blocks(course_dir, max_bytes=8_000_000, max_files=8):
+    """חומרי הקורס ל-Claude API: קובצי PDF נשלחים כמו שהם (Claude קורא אותם ישירות, כולל עברית),
+    ושאר הקבצים (Word, טקסט) כטקסט. מחזיר (רשימת קבצים, טקסט נוסף)."""
+    import base64
+    blocks, texts, total = [], [], 0
+    for root, dirs, files in os.walk(course_dir):
+        dirs[:] = [d for d in dirs if d != 'זום' and not d.startswith('.') and not DATE_DIR.match(d)]
+        for fn in sorted(files):
+            p = os.path.join(root, fn)
+            ext = fn.lower().rsplit('.', 1)[-1]
+            rel = os.path.relpath(p, course_dir)
+            try:
+                if ext == 'pdf':
+                    size = os.path.getsize(p)
+                    if len(blocks) < max_files and total + size <= max_bytes:
+                        with open(p, 'rb') as f:
+                            data = base64.standard_b64encode(f.read()).decode('ascii')
+                        blocks.append({'type': 'document', 'title': rel,
+                                       'source': {'type': 'base64', 'media_type': 'application/pdf', 'data': data}})
+                        total += size
+                    else:                     # מעבר למכסה – כטקסט בלבד (זול בהרבה)
+                        import pymupdf
+                        with pymupdf.open(p) as doc:
+                            texts.append(f'\n\n=== קובץ: {rel} ===\n' + '\n'.join(pg.get_text() for pg in doc)[:20000])
+                elif ext == 'docx':
+                    from docx import Document
+                    texts.append(f'\n\n=== קובץ: {rel} ===\n' + '\n'.join(par.text for par in Document(p).paragraphs))
+                elif ext in ('txt', 'md'):
+                    texts.append(f'\n\n=== קובץ: {rel} ===\n' + open(p, encoding='utf-8', errors='replace').read())
+            except Exception:
+                log(f'course block failed: {fn}')
+    return blocks, ''.join(texts)[:60000]
+
+
 # ---------- Gemini (חלופה חינמית) ----------
 # מפתח: %LOCALAPPDATA%\lesson-recorder\gemini_key.txt (נוצר בחינם ב-aistudio.google.com, בחשבון גוגל של המשתמש/ת).
 # אם יש חיבור ל-Claude – הוא קודם. Gemini משמש רק כשאין Claude.
@@ -608,17 +783,30 @@ def gemini_key():
         return None
 
 
-def ai_backend():
-    """'claude' / 'gemini' / None (תמליל בלבד)."""
+def backends():
+    """המנועים הזמינים, לפי סדר עדיפות."""
+    out = []
+    if api_available():
+        out.append('api')
     if claude_ready():
-        return 'claude'
+        out.append('claude')
     if gemini_key():
-        return 'gemini'
-    return None
+        out.append('gemini')
+    return out
+
+
+def ai_backend():
+    """'api' (Claude על הקרדיט) / 'claude' (Claude Code על המנוי) / 'gemini' / None (תמליל בלבד)."""
+    b = backends()
+    return b[0] if b else None
 
 
 def ai_ready():
     return ai_backend() is not None
+
+
+BACKEND_NAMES = {'api': 'Claude (קרדיט המנוי)', 'claude': 'Claude (המנוי)', 'gemini': 'Gemini (חינם)'}
+NO_FILES = '\n\nאין לך גישה לקבצים. הסתמך על מה שמופיע כאן.'
 
 
 def _gemini_http(path, body=None, timeout=300):
@@ -702,13 +890,27 @@ def run_gemini(prompt, kind='live', purpose='', timeout=300):
     raise last or RuntimeError('אין כרגע מודל Gemini זמין')
 
 
-def run_ai(prompt, cwd, kind='live', tools=None, timeout=900, purpose='', on_cost=None):
-    """שולח ל-Claude אם יש חיבור, אחרת ל-Gemini. kind: live / ask / final."""
-    if ai_backend() == 'gemini':
-        return run_gemini(prompt, kind=kind, purpose=purpose, timeout=min(timeout, 600))
-    cfg = claude_cfg()
-    model = {'live': cfg['live_model'], 'ask': cfg['ask_model']}.get(kind, cfg['final_model'])
-    return run_claude(prompt, cwd, model=model, tools=tools, timeout=timeout, purpose=purpose, on_cost=on_cost)
+def run_ai(prompt, cwd, kind='live', tools=None, timeout=900, purpose='', on_cost=None, inline=None, docs=None):
+    """שולח למנוע הזמין הראשון; אם הוא נכשל – עובר לבא בתור (Claude API ← Claude Code ← Gemini).
+    kind: live / ask / digest / final.
+    inline(backend) – טקסט להוסיף למנועים בלי גישה לקבצים (API ו-Gemini). docs – קבצים מצורפים (API בלבד)."""
+    last = None
+    for b in backends():
+        try:
+            if b == 'api':
+                return run_api(prompt + (inline('api') if inline else NO_FILES), kind=kind, purpose=purpose,
+                               on_cost=on_cost, docs=docs, timeout=min(timeout, 900))
+            if b == 'gemini':
+                return run_gemini(prompt + (inline('gemini') if inline else NO_FILES),
+                                  kind='final' if kind in ('final', 'digest') else 'live',
+                                  purpose=purpose, timeout=min(timeout, 600))
+            cfg = claude_cfg()
+            model = {'live': cfg['live_model'], 'ask': cfg['ask_model']}.get(kind, cfg['final_model'])
+            return run_claude(prompt, cwd, model=model, tools=tools, timeout=timeout, purpose=purpose, on_cost=on_cost)
+        except Exception as e:
+            last = e
+            log(f'{b} נכשל ב-{purpose or kind}: {e}')
+    raise last or RuntimeError('אין מנוע בינה מלאכותית זמין')
 
 
 def course_texts(course_dir, limit=60000):
@@ -789,12 +991,16 @@ def course_digest(meta):
     except Exception:
         pass
     prompt = DIGEST_PROMPT.format(course=meta['course'])
-    if ai_backend() == 'gemini':
-        mats = course_texts(course_dir)
-        if not mats:
-            return ''
-        prompt += '\n\nאין לך גישה לקבצים. אלה התכנים של חומרי הקורס:\n' + mats
-    text = run_ai(prompt, course_dir, kind='final', tools='Read,Glob,Grep', timeout=1500, purpose='digest')
+    docs, extra = course_blocks(course_dir) if api_available() else ([], '')
+
+    def inline(b):
+        if b == 'api' and (docs or extra):
+            return '\n\nאין לך גישה לתיקייה. חומרי הקורס מצורפים כאן כקבצים.' + extra
+        return '\n\nאין לך גישה לקבצים. אלה התכנים של חומרי הקורס:\n' + (course_texts(course_dir) or '(אין חומרים)')
+    if ai_backend() in ('api', 'gemini') and not (docs or extra or course_texts(course_dir, 2000)):
+        return ''
+    text = run_ai(prompt, course_dir, kind='digest', tools='Read,Glob,Grep', timeout=1500, purpose='digest',
+                  inline=inline, docs=docs)
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     with open(cache, 'w', encoding='utf-8') as f:
         json.dump({'sig': sig, 'text': text, 'date': datetime.date.today().isoformat()}, f, ensure_ascii=False)
@@ -1036,12 +1242,25 @@ class Pipeline(threading.Thread):
         self.live_updated = None
         self.transcribed_all = False
         self._live_thread = None
+        self.cancelled = False
+        self._pauses = []
+        try:
+            with open(os.path.join(work, 'pauses.json'), encoding='utf-8') as f:
+                self._pauses = json.load(f)
+        except Exception:
+            pass
         self._load_live()
         self._refresh_raw()
 
     def ct(self, t):
         """שניות מתחילת ההקלטה ← השעה בשעון (למשל 19:42), כמו השעון במחשב."""
+        pauses = self.rec.pauses if self.rec is not None else self._pauses
+        t = t + sum(d for a, d in pauses if a <= t)          # זמן שעבר בהשהיות לפני הרגע הזה
         return (self._t0 + datetime.timedelta(seconds=t)).strftime('%H:%M')
+
+    def cancel(self):
+        """מבטל את השיעור ומוחק את ההקלטה (למשל כשהתחילו בטעות). לא נשמר כלום."""
+        self.cancelled = True
 
     def _to_clock(self, text):
         """ממיר זמנים ישנים [שש:דד:שש] מתחילת ההקלטה לשעה בשעון (לשיעורים שהתחילו בגרסה הקודמת)."""
@@ -1091,7 +1310,8 @@ class Pipeline(threading.Thread):
                 'chat': [dict(c) for c in self.chat],
                 'marks': list(self.marks),
                 'rev': self.rev,
-                'cost': round(self.cost, 3) if api_key() else None,
+                'cost': round(self.cost, 3) if ai_backend() == 'api' else None,
+                'backend': BACKEND_NAMES.get(ai_backend(), ''),
                 'last_fixes': ([f'{w} ← {r}' for w, r in self.last_fixes][-4:]
                                if self.last_fixes_at and time.time() - self.last_fixes_at < 240 else []),
             }
@@ -1235,6 +1455,8 @@ class Pipeline(threading.Thread):
                 self._live_thread = threading.Thread(target=self._live_loop, daemon=True)
                 self._live_thread.start()
             while True:
+                if self.cancelled:
+                    break
                 running = self._rec_running()
                 ch = self._chunks()
                 todo = [c for i, c in enumerate(ch)
@@ -1250,6 +1472,16 @@ class Pipeline(threading.Thread):
                 self.status = f'מתמלל תוך כדי: {mins} דקות תומללו' if mins else 'ממתין לדקה הראשונה של ההקלטה...'
                 time.sleep(2)
             self.transcribed_all = True
+            if self.cancelled:
+                for _ in range(150):                 # מחכים שההקלטה תשחרר את הקבצים
+                    if not self._rec_running():
+                        break
+                    time.sleep(0.2)
+                shutil.rmtree(self.work, ignore_errors=True)
+                self.phase = 'cancelled'
+                self.status = 'ההקלטה נמחקה. לא נשמר כלום.'
+                log(f'cancelled {self.meta["id"]}')
+                return
             self._finalize()
         except Exception as e:
             log('pipeline error: ' + traceback.format_exc())
@@ -1326,6 +1558,8 @@ class Pipeline(threading.Thread):
             with self.lock:
                 pending = self.raw[self.consumed:]
             final = self.transcribed_all
+            if self.cancelled:
+                break
             if not pending:
                 if final:
                     break
@@ -1338,7 +1572,7 @@ class Pipeline(threading.Thread):
                 continue
             batch = pending[:MAX_LIVE_LINES]
             last = time.time()
-            self.live_status = 'Claude מתקן את התמליל ומעדכן את הסיכום...'
+            self.live_status = 'מתקן את התמליל ומעדכן את הסיכום…'
             try:
                 self._live_update(batch)
                 fails = 0
@@ -1355,7 +1589,7 @@ class Pipeline(threading.Thread):
                     self._save_live()
                     fails = 0
                 else:
-                    last = time.time() - LIVE_EVERY + 60
+                    last = time.time() - (LIVE_EVERY or claude_cfg()['live_every']) + 60
         self.live_status = 'הסתיים'
 
     def _live_update(self, batch):
@@ -1481,13 +1715,14 @@ def summarize(meta, tpath, n_lines, notes='', on_cost=None):
     prompt = PROMPT.format(**pf(), 
         course=meta['course'], date=meta['date'], n_lines=n_lines, lessons_sub=(f'בתיקייה "{lsub(meta)}"' if lsub(meta) else 'בתיקיות ששמן מתחיל בתאריך'),
         who_line=who_line(meta), clock_note=CLOCK_NOTE, notes_block=notes_block, topic_line=_topic_line(meta),
-        transcript=os.path.relpath(tpath, course_dir))
-    if ai_backend() == 'gemini':
-        prompt += ('\n\nאין לך גישה לקבצים. כל מה שצריך נמצא כאן.\n=== תקציר חומר הקורס ===\n'
-                   + (course_digest(meta) or '(אין)') + '\n\n=== התמליל המלא ===\n'
-                   + open(tpath, encoding='utf-8').read())
+        transcript=(os.path.relpath(tpath, course_dir) if os.path.splitdrive(tpath)[0].lower() == os.path.splitdrive(course_dir)[0].lower() else tpath))
+
+    def inline(b):
+        return ('\n\nאין לך גישה לקבצים. כל מה שצריך נמצא כאן.\n=== תקציר חומר הקורס ===\n'
+                + (course_digest(meta) or '(אין)') + '\n\n=== התמליל המלא ===\n'
+                + open(tpath, encoding='utf-8').read())
     out = run_ai(prompt, course_dir, kind='final', tools='Read,Glob,Grep', timeout=3600,
-                 purpose='summary', on_cost=on_cost)
+                 purpose='summary', on_cost=on_cost, inline=inline)
     if len(out) < 200:
         log(f'summary too short: {out!r}')
         raise RuntimeError('Claude לא החזיר סיכום (התמליל נשמר; פרטים ב-log.txt)')
@@ -1502,7 +1737,7 @@ def summarize(meta, tpath, n_lines, notes='', on_cost=None):
 class LiveServer:
     """שרת קטן על המחשב בלבד (127.0.0.1) שמגיש את דף התצוגה החיה ואת המצב העדכני כ-JSON."""
 
-    def __init__(self, provider, ask=None, mark=None, port=47821):
+    def __init__(self, provider, ask=None, mark=None, control=None, port=47821):
         import http.server
         page_path = os.path.join(APP_DIR, 'live_view.html')
 
@@ -1514,7 +1749,7 @@ class LiveServer:
                     origin = self.headers.get('Origin')
                     host = self.headers.get('Host', '')
                     routes = {'/ask': (lambda d: ask(d.get('q', ''))) if ask else None,
-                              '/mark': mark}
+                              '/mark': mark, '/control': control}
                     fn = routes.get(self.path)
                     if (fn is None
                             or 'application/json' not in (self.headers.get('Content-Type') or '')

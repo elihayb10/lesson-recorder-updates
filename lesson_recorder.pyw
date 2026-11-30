@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """הקלטת שיעור – החלון. הפעלה: לחיצה כפולה על "הקלטת שיעור" בשולחן העבודה."""
-import os, sys, json, math, time, ctypes, traceback, collections, webbrowser
+import os, sys, json, math, time, queue, ctypes, shutil, traceback, collections, webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tkinter as tk
@@ -13,6 +13,8 @@ RLM = '‏'   # סימן כיוון: שומר סימני פיסוק בסוף מ�
 
 BG, CARD, INK, MUTED, LINE = '#F4F5F7', '#FFFFFF', '#1F2328', '#6E7781', '#D8DEE4'
 HEAD, HEAD_SUB = '#1B2430', '#9AA4B2'
+AMBER, AMBER_H = '#B7791F', '#946200'
+SOFT, SOFT_H = '#EEF1F4', '#E1E6EB'
 GREEN, GREEN_H, GREEN_SOFT = '#1A7F37', '#116329', '#E9F5EC'
 RED, RED_H = '#CF222E', '#A40E26'
 BLUE, BLUE_H = '#0969DA', '#0757B5'
@@ -186,6 +188,8 @@ class App:
         self.levels = collections.deque([0.0] * 46, maxlen=46)
         self.pulse = 0
         self.just_done = False
+        self.after_done = False        # מסך סיום: מחכים ללחיצה על "שיעור חדש"
+        self.cmds = queue.Queue()      # פקודות מהתצוגה החיה (השהה / המשך / סיים)
         s = self.s = root.winfo_fpixels('1i') / 96.0
         P = lambda v: int(v * s)
 
@@ -290,6 +294,18 @@ class App:
         self.state_lbl.pack(side='right')
         self.meter = tk.Canvas(self.live_card, width=P(40), height=P(36), bg=CARD, highlightthickness=0)
         self.meter.pack(fill='x', pady=(P(6), P(4)))
+        # שליטה בהקלטה: סיום, השהיה, ומחיקה (כשהתחילו בטעות)
+        self.ctrl = tk.Frame(self.live_card, bg=CARD)
+        self.ctrl.pack(fill='x', pady=(P(4), P(2)))
+        self.stop_btn = RoundButton(self.ctrl, s, 'סיים שיעור', RED, RED_H, self.finish, height=46, size=13)
+        self.stop_btn.pack(side='right', fill='x', expand=True)
+        self.pause_btn = RoundButton(self.ctrl, s, 'השהה', SOFT, SOFT_H, self.toggle_pause, height=46, size=13,
+                                     fg=INK, border=LINE)
+        self.pause_btn.pack(side='right', fill='x', expand=True, padx=(0, P(8)))
+        self.discard_lbl = tk.Label(self.live_card, text='התחלתי בטעות – בטל ומחק את ההקלטה', font=(F, 9, 'underline'),
+                                    bg=CARD, fg=MUTED, cursor='hand2')
+        self.discard_lbl.pack(anchor='e', pady=(P(2), 0))
+        self.discard_lbl.bind('<Button-1>', lambda e: self.discard())
         self.steps = tk.Canvas(self.live_card, width=P(40), height=P(52), bg=CARD, highlightthickness=0)
         self.steps.pack(fill='x', pady=(P(4), 0))
         self.steps.bind('<Configure>', lambda e: self.draw_steps(self._step, self._step_err))
@@ -308,6 +324,9 @@ class App:
                                     lambda: self._open(self.pipe and self.pipe.lesson_dir), height=42, size=12,
                                     fg=INK, border=LINE)
         self.open_dir.pack(side='right', fill='x', expand=True, padx=(0, P(8)))
+        self.del_lbl = tk.Label(self.live_card, text='מחק את השיעור הזה', font=(F, 9, 'underline'), bg=CARD, fg=MUTED,
+                                cursor='hand2')
+        self.del_lbl.bind('<Button-1>', lambda e: self.delete_lesson())
 
         self.bg_status = tk.Label(body, text='', font=(F, 9), bg=BG, fg=MUTED, justify='right', anchor='e')
         self.bg_status.pack(fill='x', pady=(P(6), 0))
@@ -322,7 +341,7 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
         try:
-            self.server = core.LiveServer(self.state, ask=self.ask, mark=self.mark)
+            self.server = core.LiveServer(self.state, ask=self.ask, mark=self.mark, control=self.control)
         except Exception:
             core.log('live server failed: ' + traceback.format_exc())
             self.server = None
@@ -584,12 +603,85 @@ class App:
         save_settings(self.settings)
 
     def toggle(self):
-        if self.rec is None:
+        if self.after_done:
+            self.reset_view()
+        elif self.rec is None:
             self.start()
-        elif not self.rec.stop_evt.is_set():
-            if messagebox.askyesno('סיום שיעור', 'לסיים את ההקלטה ולהכין סיכום?' + RLM):
-                self.rec.stop()
-                self.btn.set(text='מסיים...', enabled=False)
+
+    def reset_view(self):
+        """חוזרים ממסך הסיום למסך הרגיל של בחירת קורס."""
+        self.after_done = False
+        self.live_card.pack_forget()
+        self.collapse(False)
+        self.btn.set(text='התחל הקלטה', color=GREEN, hover=GREEN_H, enabled=True)
+        self.bg_status.config(text='')
+
+    def finish(self, ask=True):
+        rec = self.rec
+        if rec is None or rec.stop_evt.is_set():
+            return
+        if ask and not messagebox.askyesno('סיום שיעור', 'לסיים את ההקלטה ולהכין סיכום?' + RLM):
+            return
+        rec.stop()
+        self._ctrl_enabled(False)
+
+    def toggle_pause(self):
+        rec = self.rec
+        if rec is None or rec.finished or rec.stop_evt.is_set():
+            return
+        if rec.paused:
+            rec.resume()
+        else:
+            rec.pause()
+        self._pause_style()
+
+    def _pause_style(self):
+        paused = bool(self.rec and self.rec.paused)
+        if paused:
+            self.pause_btn.fg, self.pause_btn.border = 'white', None
+            self.pause_btn.set(text='המשך הקלטה', color=GREEN, hover=GREEN_H)
+        else:
+            self.pause_btn.fg, self.pause_btn.border = INK, LINE
+            self.pause_btn.set(text='השהה', color=SOFT, hover=SOFT_H)
+
+    def _ctrl_enabled(self, en):
+        self.stop_btn.set(enabled=en)
+        self.pause_btn.set(enabled=en)
+        self.discard_lbl.config(fg=MUTED if en else DISABLED, cursor='hand2' if en else 'arrow')
+
+    def discard(self):
+        """התחילו בטעות: עוצרים, ולא נשמר כלום – לא הקלטה, לא תמליל ולא סיכום."""
+        rec, pipe = self.rec, self.pipe
+        if rec is None or pipe is None or rec.stop_evt.is_set():
+            return
+        if not messagebox.askyesno('מחיקת הקלטה', 'לעצור ולמחוק את ההקלטה הזו?' + RLM + '\n'
+                                   'לא יישמרו תמליל או סיכום. אי אפשר לבטל את המחיקה.', icon='warning', default='no'):
+            return
+        pipe.cancel()
+        rec.stop()
+        self._ctrl_enabled(False)
+
+    def delete_lesson(self):
+        """מוחק את תיקיית השיעור שנשמר זה עתה (סיכום ותמליל)."""
+        pipe = self.pipe
+        d = pipe.lesson_dir if pipe else None
+        if not d or not os.path.isdir(d):
+            return
+        if not messagebox.askyesno('מחיקת שיעור', f'למחוק את השיעור "{os.path.basename(d)}"?' + RLM + '\n'
+                                   'הסיכום והתמליל שלו יימחקו מתיקיית הקורס.', icon='warning', default='no'):
+            return
+        shutil.rmtree(d, ignore_errors=True)
+        core.log(f'lesson deleted by user: {d}')
+        self.reset_view()
+        self.bg_status.config(text='השיעור נמחק.', fg=MUTED)
+
+    def control(self, d):
+        """פקודה מהתצוגה החיה. מתבצעת בלולאה הראשית של החלון."""
+        act = str(d.get('action') or '')
+        if act not in ('pause', 'resume', 'stop'):
+            return {'ok': False}
+        self.cmds.put(act)
+        return {'ok': True}
 
     def start(self):
         if self.course_text() and not self.add_course():
@@ -602,7 +694,7 @@ class App:
             return
         self.settings['course'] = self.course
         save_settings(self.settings)
-        live = bool(self.live_sw.value) and core.find_claude() is not None
+        live = bool(self.live_sw.value) and core.ai_ready()
         work, meta = core.new_lesson(self.course, self.topic_text(), self.sem, self.mic_sw.value, live)
         self.rec = core.Recorder(work, use_mic=bool(self.mic_sw.value))
         self.rec.start()
@@ -614,26 +706,40 @@ class App:
         self.topic.config(state='disabled')
         self.collapse(True, meta)
         self.live_sw.set_enabled(False)
-        self.btn.set(text='סיים שיעור', color=RED, hover=RED_H, enabled=True)
+        self.btn.pack_forget()                      # בזמן הקלטה השליטה עוברת לכרטיס החי
         self.done_row.pack_forget()
+        self.del_lbl.pack_forget()
         if not self.meter.winfo_ismapped():
             self.meter.pack(fill='x', pady=(int(6 * self.s), int(4 * self.s)), before=self.status)
+            self.ctrl.pack(fill='x', pady=(int(4 * self.s), int(2 * self.s)), before=self.status)
+            self.discard_lbl.pack(anchor='e', pady=(int(2 * self.s), 0), before=self.status)
             self.steps.pack(fill='x', pady=(int(4 * self.s), 0), before=self.status)
+        self._ctrl_enabled(True)
+        self._pause_style()
         self.open_sum.set(enabled=True)
         self.view_btn.pack(fill='x', pady=(int(10 * self.s), 0))
         self.show_card()
         self.status.config(text='מקליט...', fg=MUTED)
+        self.bg_status.config(text='')
 
     def check_pending(self):
         pend = core.pending_lessons()
         if not pend:
             return
         names = '\n'.join(f'• {m["course"]} – {m["date"]}' for _, m in pend)
-        if messagebox.askyesno('שיעורים שלא סוכמו',
-                               f'נמצאו שיעורים שההקלטה שלהם שמורה אבל העיבוד לא הסתיים:\n{names}\n\n'
-                               'לתמלל ולסכם אותם עכשיו ברקע?' + RLM):
+        ans = messagebox.askyesnocancel(
+            'שיעורים שלא סוכמו',
+            f'נמצאו שיעורים שההקלטה שלהם שמורה אבל העיבוד לא הסתיים:\n{names}\n\n'
+            'כן – לתמלל ולסכם אותם עכשיו ברקע.\nלא – למחוק אותם (למשל הקלטה שנוצרה בטעות).\nביטול – להחליט אחר כך.')
+        if ans is True:
             self.bg_queue = pend
             self._next_bg()
+        elif ans is False and messagebox.askyesno('מחיקת הקלטות', f'למחוק {len(pend)} הקלטות שלא סוכמו?' + RLM + '\n'
+                                                  'אי אפשר לבטל את המחיקה.', icon='warning', default='no'):
+            for work, m in pend:
+                shutil.rmtree(work, ignore_errors=True)
+                core.log(f'pending lesson deleted by user: {m.get("id")}')
+            self.bg_status.config(text='ההקלטות שלא סוכמו נמחקו.', fg=MUTED)
 
     def _next_bg(self):
         if not self.bg_queue:
@@ -662,15 +768,18 @@ class App:
             return {'active': False}
         m = pipe.meta
         recording = rec is not None and not rec.finished and not rec.stop_evt.is_set()
+        paused = bool(recording and rec.paused)
+        if pipe.cancelled:
+            return {'active': False}
         if recording:
-            phase = 'recording'
+            phase = 'paused' if paused else 'recording'
         elif pipe.finished:
             phase = 'done' if pipe.ok else 'error'
         else:
             phase = 'summarize' if pipe.phase == 'summarize' else 'transcribe'
         return {'active': True, 'course': m['course'], 'date': m['date'], 'topic': m.get('topic', ''),
                 'started': m.get('started', '')[11:16], 'user': (core.profile() or {}).get('name', ''),
-                'recording': recording, 'elapsed': rec.elapsed() if rec else 0, 'phase': phase,
+                'recording': recording, 'paused': paused, 'elapsed': rec.elapsed() if rec else 0, 'phase': phase,
                 'status': pipe.status, 'mic_on': bool(rec and rec.mic_on), 'live': pipe.snapshot()}
 
     # ---------- ציור ----------
@@ -741,20 +850,34 @@ class App:
     def _tick(self):
         self.pulse += 1
         rec, pipe = self.rec, self.pipe
+        while not self.cmds.empty():                 # פקודות מהתצוגה החיה
+            act = self.cmds.get()
+            if rec is not None and not rec.finished and not rec.stop_evt.is_set():
+                if act == 'stop':
+                    self.finish(ask=False)
+                elif (act == 'pause') != rec.paused:
+                    self.toggle_pause()
         if rec is not None and not rec.finished:
             stopping = rec.stop_evt.is_set()
+            paused = rec.paused and not stopping
             e = rec.elapsed()
-            self.timer.config(text=core.fmt_t(e), fg=INK if not stopping else MUTED)
-            db = 20 * math.log10(rec.level + 1e-9)
-            self.levels.appendleft(max(0.0, min(1.0, (db + 60) / 60)))
-            self.draw_meter(RED if not stopping else OFF)
+            self.timer.config(text=core.fmt_t(e), fg=INK if not (stopping or paused) else MUTED)
+            if not paused:
+                db = 20 * math.log10(rec.level + 1e-9)
+                self.levels.appendleft(max(0.0, min(1.0, (db + 60) / 60)))
+            self.draw_meter(OFF if (stopping or paused) else RED)
             if stopping:
-                self.set_state_label('מסיים', MUTED)
+                self.set_state_label('מוחק' if (pipe and pipe.cancelled) else 'מסיים', MUTED)
+            elif paused:
+                self.set_state_label('מושהה', AMBER)
             else:
                 self.set_state_label('מקליט', RED, blink=True)
             self.draw_steps(0)
             if rec.err:
                 self.status.config(text=rec.err, fg=RED)
+            elif paused:
+                self.status.config(text='ההקלטה מושהית. מה שנאמר עכשיו לא מוקלט ולא מתומלל.\n'
+                                        'לחצו "המשך הקלטה" כדי לחזור.', fg=AMBER)
             elif e > 45 and time.time() - rec.last_sound > 45 and not stopping:
                 self.status.config(text='לא נשמע קול מהזום כבר יותר מ-45 שניות. בדוק שהזום פתוח ושהקול יוצא '
                                         'מהרמקולים או מהאוזניות של המחשב הזה (זה בסדר אם המרצה פשוט שותק).', fg=RED)
@@ -778,19 +901,31 @@ class App:
             elif self.rec is not None:   # העיבוד הסתיים זה עתה
                 self.rec = None
                 keep_awake(self.bg is not None)
-                self.collapse(False)
+                self.after_done = not pipe.cancelled
+                if pipe.cancelled:
+                    self.collapse(False)
                 self.set_tiles_enabled(True)
                 self.topic.config(state='normal')
                 self.topic.delete(0, 'end')
                 self._ph_out(None)
                 self.live_sw.set_enabled(self.ai)
-                self.btn.set(text='התחל הקלטה', color=GREEN, hover=GREEN_H, enabled=True)
-                if pipe.ok:
+                self.btn.set(text='שיעור חדש' if self.after_done else 'התחל הקלטה', color=GREEN, hover=GREEN_H, enabled=True)
+                self.btn.pack(fill='x', pady=(int(14 * self.s), 0), before=self.live_card)
+                for w in (self.ctrl, self.discard_lbl):
+                    w.pack_forget()
+                if pipe.cancelled:
+                    self.live_card.pack_forget()
+                    for w in (self.meter, self.steps):
+                        w.pack_forget()
+                    self.pipe = None
+                    self.bg_status.config(text='ההקלטה נמחקה. לא נשמר כלום.', fg=MUTED)
+                elif pipe.ok:
                     self.set_state_label('מוכן', GREEN)
                     for w in (self.meter, self.steps, self.view_btn):   # בסוף שיעור – רק מה שצריך
                         w.pack_forget()
                     self.status.config(text=pipe.status, fg=GREEN)
                     self.done_row.pack(fill='x', pady=(int(10 * self.s), 0))
+                    self.del_lbl.pack(anchor='e', pady=(int(8 * self.s), 0))
                     self._open(pipe.summary_docx)
                 else:
                     self.set_state_label('שגיאה', RED)
@@ -812,7 +947,7 @@ class App:
 
     def on_close(self):
         if self.rec is not None and not self.rec.finished:
-            messagebox.showwarning('הקלטת שיעור', 'ההקלטה עדיין פועלת. קודם לחץ "סיים שיעור".')
+            messagebox.showwarning('הקלטת שיעור', 'ההקלטה עדיין פועלת. קודם לחצו "סיים שיעור", או "בטל ומחק" אם התחלתם בטעות.')
             return
         busy = (self.pipe is not None and not self.pipe.finished) or (self.bg is not None and not self.bg.finished)
         if busy and not messagebox.askyesno(

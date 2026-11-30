@@ -1,11 +1,11 @@
 {
-    "version":  "1.1.1",
+    "version":  "1.2.0",
     "min_installer":  "1.1.0",
-    "notes":  "חדש: כותבים שם של קורס והתוכנה יוצרת לו תיקייה. הקורסים האחרונים מופיעים ראשונים.",
+    "notes":  "חדש: כפתור השהיה, ביטול ומחיקה של הקלטה שהתחילה בטעות, ושליטה בהקלטה גם מהתצוגה החיה.",
     "files":  {
-                  "lesson_core.py":  "e9d810b049a7361e401f096d16c45a4bf09211db9fe3ff9f30c2df1227ed91b1",
-                  "lesson_recorder.pyw":  "f8e7cebecc01ebbce155e83eafed14be4e24d1b9217dd3382362f3277a989241",
-                  "live_view.html":  "55a574c628da0474b7f474d06b151ce924f569b1dbf56ec3872e819e13bd9c4f"
+                  "lesson_core.py":  "6e85761d87a100304aec6aec0634ae15449a7b60d3840885303dedb4e126b774",
+                  "lesson_recorder.pyw":  "9d0308f08d0e9d023b5d9dbb98737c41bd06c6590b1730fed93113ef6f29b3c7",
+                  "live_view.html":  "e214a9c032e7de6825f949bd8582141029dac60415ada5ebaefe689a5cabe358"
               },
-    "published":  "2026-11-30T18:23:22"
+    "published":  "2026-11-30T18:51:24"
 }

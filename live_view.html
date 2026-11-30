@@ -33,6 +33,18 @@
   .clock .state { font-size: 14px; color: #cfd6dd; }
   .clock .time { direction: ltr; font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 600; min-width: 4.5ch; }
   @keyframes pulse { 50% { opacity: .2; } }
+  .clock.paused .dot { background: #e0a100; }
+  .ctl { display: flex; gap: 6px; }
+  .ctl[hidden] { display: none; }
+  .ctl button { font-size: 14px; font-weight: 600; color: #fff; background: rgba(255,255,255,.12); border: 0; border-radius: 8px;
+    padding: 7px 14px; cursor: pointer; white-space: nowrap; transition: transform 160ms var(--ease-out), background-color 160ms ease; }
+  .ctl button:active { transform: scale(0.97); }
+  .ctl button.go { background: #2e7d4f; }
+  .ctl button.end { background: var(--live); }
+  .ctl button.sure { background: #fff; color: var(--live); }
+  @media (hover: hover) and (pointer: fine) { .ctl button:hover { background: rgba(255,255,255,.22); } .ctl button.go:hover { background: #256b42; }
+    .ctl button.end:hover { background: #b81f33; } .ctl button.sure:hover { background: #ffe9ec; } }
+  .pausebar { margin: 16px 28px 0; padding: 12px 16px; border-radius: 10px; background: var(--star-bg); color: #7d4e00; font-weight: 600; display: none; }
   .size { display: flex; gap: 4px; }
   .size button { font-size: 14px; color: #fff; background: rgba(255,255,255,.1); border: 0; border-radius: 8px;
     padding: 6px 10px; cursor: pointer; transition: transform 160ms var(--ease-out), background-color 160ms ease; }
@@ -189,7 +201,7 @@
     #transcript p { padding-bottom: 30px; }
     .acts { top: auto; bottom: 4px; inset-inline-end: 10px; }
     .col + .col { border-inline-start: 0; border-top: 1px solid var(--rule); }
-    header, .status { padding-inline: 16px; } .col-h, .scroll { padding-inline: 16px; } .done { margin-inline: 16px; }
+    header, .status { padding-inline: 16px; } header { flex-wrap: wrap; } .pausebar { margin-inline: 16px; } .col-h, .scroll { padding-inline: 16px; } .done { margin-inline: 16px; }
     .tabs, form.askf, .chips { padding-inline: 12px; }
     h1 { font-size: 19px; } .clock .time { font-size: 19px; }
   }
@@ -207,9 +219,11 @@
     <div class="topic" id="topic">כדי להתחיל, לחץ על "התחל הקלטה" בחלון התוכנה</div>
   </div>
   <div class="clock" id="clock"><span class="dot" aria-hidden="true"></span><span class="state" id="state">ממתין</span><span class="time" id="time"></span></div>
+  <div class="ctl" id="ctl" hidden><button type="button" id="pauseb">השהה</button><button type="button" class="end" id="stopb">סיים שיעור</button></div>
   <div class="size"><button id="minus" aria-label="טקסט קטן יותר">א-</button><button id="plus" aria-label="טקסט גדול יותר">א+</button></div>
 </header>
 <div class="status" id="status" aria-live="polite"></div>
+<div class="pausebar" id="pausebar" role="status">ההקלטה מושהית. מה שנאמר עכשיו לא מוקלט ולא מתומלל.</div>
 <div class="done" id="done" role="status"></div>
 <main>
   <div class="col">
@@ -361,6 +375,23 @@ document.addEventListener('click', e => {
   }
 });
 
+// שליטה בהקלטה מהדף: השהה/המשך, וסיום בשני שלבים (בלי חלון קופץ)
+async function control(action) {
+  try {
+    const r = await fetch('/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
+    if (!(await r.json()).ok) toast('הפעולה לא בוצעה');
+  } catch (e) { toast('חלון התוכנה סגור'); }
+  setTimeout(tick, 400);
+}
+let isPaused = false, sureT = null;
+$('pauseb').onclick = () => control(isPaused ? 'resume' : 'pause');
+$('stopb').onclick = () => {
+  const b = $('stopb');
+  if (b.classList.contains('sure')) { clearTimeout(sureT); b.classList.remove('sure'); b.textContent = 'מסיים…'; control('stop'); return; }
+  b.classList.add('sure'); b.textContent = 'לסיים ולסכם? לחצו שוב';
+  sureT = setTimeout(() => { b.classList.remove('sure'); b.textContent = 'סיים שיעור'; }, 4000);
+};
+
 // העוזר
 let busy = false, lastChat = '';
 const CHIPS = [
@@ -503,7 +534,7 @@ $('tscroll').addEventListener('scroll', () => {
 
 const clock = s => { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ':' : '') + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0'); };
-const STATE = { recording: 'מקליט', transcribe: 'מסיים לתמלל', summarize: 'כותב סיכום סופי', done: 'הסתיים', error: 'נעצר' };
+const STATE = { paused: 'מושהה', recording: 'מקליט', transcribe: 'מסיים לתמלל', summarize: 'כותב סיכום סופי', done: 'הסתיים', error: 'נעצר' };
 
 let USER = '';   // השם מהפרופיל – מי שמדבר במיקרופון של המחשב הזה
 const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -536,6 +567,7 @@ async function tick() {
     $('course').textContent = 'אין שיעור פעיל';
     $('topic').textContent = 'כדי להתחיל, לחץ על "התחל הקלטה" בחלון התוכנה';
     $('clock').className = 'clock'; $('state').textContent = 'ממתין'; $('time').textContent = ''; $('status').innerHTML = '';
+    $('ctl').hidden = true; $('pausebar').style.display = 'none';
     return;
   }
   const L = st.live || {};
@@ -543,16 +575,23 @@ async function tick() {
   $('course').textContent = st.course;
   $('topic').textContent = [st.topic, st.started ? 'התחיל ב-' + st.started : st.date].filter(Boolean).join('   ');
   document.title = (st.recording ? '● ' : '') + st.course;
-  $('clock').className = 'clock' + (st.recording ? ' rec' : '');
+  isPaused = !!st.paused;
+  $('clock').className = 'clock' + (st.paused ? ' paused' : st.recording ? ' rec' : '');
+  $('ctl').hidden = !st.recording;
+  $('pauseb').textContent = st.paused ? 'המשך הקלטה' : 'השהה';
+  $('pauseb').className = st.paused ? 'go' : '';
+  $('pausebar').style.display = st.paused ? 'block' : 'none';
+  if (!st.recording && !$('stopb').classList.contains('sure')) $('stopb').textContent = 'סיים שיעור';
   $('state').textContent = STATE[st.phase] || '';
   $('time').textContent = st.recording ? clock(st.elapsed) : '';
 
   const parts = [];
-  if (st.recording) parts.push(st.mic_on ? 'מקליט את הזום ואותך' : 'מקליט את הזום, בלי המיקרופון שלך');
+  if (st.paused) parts.push('ההקלטה מושהית');
+  else if (st.recording) parts.push(st.mic_on ? 'מקליט את הזום ואותך' : 'מקליט את הזום, בלי המיקרופון שלך');
   else parts.push(esc(st.status || ''));
   if (L.minutes) parts.push(`תומללו <b>${L.minutes}</b> דקות`);
   if (L.live_on) {
-    parts.push('עוזר חכם: <b>' + esc(L.live_status || '') + '</b>');
+    parts.push('עוזר חכם' + (L.backend ? ' · ' + esc(L.backend) : '') + ': <b>' + esc(L.live_status || '') + '</b>');
     parts.push(L.digest_ready ? 'חומר הקורס נטען' : 'קורא את חומר הקורס…');
   } else parts.push('העוזר החכם כבוי, מוצג תמליל גולמי');
   if (L.cost !== null && L.cost !== undefined) parts.push(`עלות השיעור עד עכשיו: <b>$${Number(L.cost).toFixed(2)}</b>`);
