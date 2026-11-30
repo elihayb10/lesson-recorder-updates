@@ -160,6 +160,52 @@ def fmt_t(sec):
     return f'{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}'
 
 
+DATE_DIR = re.compile(r'^\d{4}-\d{2}-\d{2}')   # תיקיית שיעור מתחילה בתאריך
+
+
+def lessons_sub():
+    """איפה נשמרים השיעורים בתוך תיקיית הקורס: 'זום' (תת-תיקייה) או '' (ישירות בתיקיית הקורס).
+    נקבע בהגדרות. בלי הגדרה: אם כבר יש תת-תיקיות 'זום' – ממשיכים כך; אחרת ישירות בתיקיית הקורס."""
+    try:
+        with open(os.path.join(WORK_ROOT, 'settings.json'), encoding='utf-8') as f:
+            st = json.load(f)
+    except Exception:
+        st = {}
+    if 'lessons_sub' in st:
+        return st['lessons_sub'] or ''
+    sem = st.get('semester') or SEMESTER_DIR
+    if sem and any(os.path.isdir(os.path.join(sem, c, 'זום')) for c in courses(sem)):
+        return 'זום'
+    return ''
+
+
+def lsub(meta):
+    return meta.get('lessons_sub', 'זום')     # שיעורים ישנים (לפני ההגדרה) – תמיד 'זום'
+
+
+def create_course(sem, name):
+    """יוצר תיקייה לקורס חדש בתוך התיקייה הראשית ומחזיר את השם הסופי."""
+    name = safe_name(name)
+    if not name or name.startswith(('_', '.')):
+        raise ValueError('שם קורס לא תקין')
+    os.makedirs(os.path.join(sem, name), exist_ok=True)
+    return name
+
+
+def similar_course(name, existing):
+    """קורס קיים עם שם דומה (למשל 'סטטיסטקה' מול 'סטטיסטיקה'), או None."""
+    import difflib
+    n = ' '.join(name.split())
+    for c in existing:
+        if c.strip() == n:
+            return None
+    part = [c for c in existing if len(n) >= 3 and n in c]   # חלק מהשם, למשל "סטטיס"
+    if len(part) == 1:
+        return part[0]
+    hit = difflib.get_close_matches(n, existing, n=1, cutoff=0.75)
+    return hit[0] if hit else None
+
+
 def safe_name(s):
     return re.sub(r'[<>:"/\\|?*\n\r\t]', ' ', s).strip().rstrip('.')[:60]
 
@@ -185,6 +231,7 @@ def new_lesson(course, topic, sem=None, mic=True, live=True):
     os.makedirs(work, exist_ok=True)
     meta = dict(id=lid, course=course, topic=topic.strip(), date=now.strftime('%Y-%m-%d'),
                 semester_dir=sem or SEMESTER_DIR, mic=bool(mic), live=bool(live), chunk_sec=CHUNK_SEC,
+                lessons_sub=lessons_sub(),
                 started=now.isoformat(timespec='seconds'), status='recording')
     save_meta(work, meta)
     log(f'new lesson {lid} course={course!r} topic={topic!r}')
@@ -208,7 +255,7 @@ def pending_lessons():
 def lesson_dir(meta):
     if meta.get('lesson_dir'):
         return meta['lesson_dir']
-    base = os.path.join(sem_dir(meta), meta['course'], LESSONS_SUB)
+    base = os.path.join(sem_dir(meta), meta['course'], lsub(meta)) if lsub(meta) else os.path.join(sem_dir(meta), meta['course'])
     name = meta['date'] + (f' - {safe_name(meta["topic"])}' if meta.get('topic') else '')
     d, i = os.path.join(base, name), 2
     while os.path.exists(d):
@@ -668,7 +715,7 @@ def course_texts(course_dir, limit=60000):
     """טקסט מחומרי הקורס (PDF, Word, טקסט) – בשביל Gemini, שאין לו גישה לקבצים."""
     out, total = [], 0
     for root, dirs, files in os.walk(course_dir):
-        dirs[:] = [d for d in dirs if d != LESSONS_SUB and not d.startswith('.')]
+        dirs[:] = [d for d in dirs if d != 'זום' and not d.startswith('.') and not DATE_DIR.match(d)]
         for fn in sorted(files):
             p = os.path.join(root, fn)
             ext = fn.lower().rsplit('.', 1)[-1]
@@ -694,7 +741,7 @@ def course_texts(course_dir, limit=60000):
     return ''.join(out)
 
 
-DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקורס "{course}" (סילבוס, מאמרים, ספרים, מצגות). אל תיכנס לתיקייה "{sub}".
+DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקורס "{course}" (סילבוס, מאמרים, ספרים, מצגות). אל תפתח תיקיות של שיעורים מוקלטים: תיקייה בשם "זום" או תיקיות ששמן מתחיל בתאריך.
 קרא את החומרים וכתוב תקציר עבודה. התקציר ישמש בזמן השיעור לשני דברים: לתקן מילים שהתמלול האוטומטי שמע לא נכון, ולהצליב בין מה שהמרצה אומר לבין החומר.
 
 מבנה:
@@ -713,8 +760,10 @@ DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקו�
 def _course_sig(course_dir):
     items = []
     for root, dirs, files in os.walk(course_dir):
-        dirs[:] = [d for d in dirs if d != LESSONS_SUB and not d.startswith('.')]
+        dirs[:] = [d for d in dirs if d != 'זום' and not d.startswith('.') and not DATE_DIR.match(d)]
         for fn in files:
+            if fn.startswith('_מילון'):
+                continue
             p = os.path.join(root, fn)
             try:
                 st = os.stat(p)
@@ -739,7 +788,7 @@ def course_digest(meta):
             return c['text']
     except Exception:
         pass
-    prompt = DIGEST_PROMPT.format(course=meta['course'], sub=LESSONS_SUB)
+    prompt = DIGEST_PROMPT.format(course=meta['course'])
     if ai_backend() == 'gemini':
         mats = course_texts(course_dir)
         if not mats:
@@ -754,7 +803,7 @@ def course_digest(meta):
 
 
 def glossary_path(meta):
-    return os.path.join(sem_dir(meta), meta['course'], LESSONS_SUB, '_מילון תמלול.json')
+    return os.path.join(sem_dir(meta), meta['course'], *([lsub(meta)] if lsub(meta) else []), '_מילון תמלול.json')
 
 
 def load_glossary(meta):
@@ -873,7 +922,7 @@ ASK_PROMPT = """אתה העוזר הלימודי של {user} ({about}). {he_is} 
 המקורות שלך, לפי סדר העדיפות:
 1. מה שנאמר בשיעור עד עכשיו: התמליל למטה. [?] מסמן מילה לא ברורה, ושורות אפורות בסוף עדיין לא עברו תיקון.
 2. הסיכום החי של השיעור.
-3. חומרי הקורס: התקציר למטה. הקבצים עצמם נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). אם צריך פרט מדויק מהחומר, פתח את הקובץ הרלוונטי. אל תיכנס לתיקייה "זום".
+3. חומרי הקורס: התקציר למטה. הקבצים עצמם נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). אם צריך פרט מדויק מהחומר, פתח את הקובץ הרלוונטי. אל תפתח תיקיות של שיעורים מוקלטים (בשם "זום" או ששמן מתחיל בתאריך).
 
 איך לענות:
 - קצר, ברור וישיר, בעברית. קודם התשובה, אחר כך הסבר קצר אם צריך. עד 150 מילים, אלא אם הוא ביקש הרחבה.
@@ -906,7 +955,7 @@ PROMPT = """אתה מסכם שיעור אקדמי עבור {user} ({about}).
 התמליל אוטומטי. אם עבר תיקון במהלך השיעור, רוב השגיאות כבר תוקנו, אבל עדיין ייתכנו מילים ושמות משובשים ([?] מסמן מילה לא ברורה).
 {who_line}{clock_note}
 {notes_block}
-חומרי הקורס נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). סיכומים של שיעורים קודמים נמצאים בתיקייה "{lessons_sub}".
+חומרי הקורס נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). סיכומים של שיעורים קודמים נמצאים {lessons_sub}.
 
 שלבי עבודה:
 1. קרא את כל התמליל מההתחלה ועד הסוף. אם הוא ארוך, קרא אותו בחלקים עד שתעבור על כולו.
@@ -1430,7 +1479,7 @@ def summarize(meta, tpath, n_lines, notes='', on_cost=None):
     notes_block = ('\nזה הסיכום החי שנכתב במהלך השיעור. זו טיוטה: היעזר בו, אבל כל פרט צריך להתאים לתמליל:\n'
                    '<<<\n' + notes + '\n>>>\n') if notes else ''
     prompt = PROMPT.format(**pf(), 
-        course=meta['course'], date=meta['date'], n_lines=n_lines, lessons_sub=LESSONS_SUB,
+        course=meta['course'], date=meta['date'], n_lines=n_lines, lessons_sub=(f'בתיקייה "{lsub(meta)}"' if lsub(meta) else 'בתיקיות ששמן מתחיל בתאריך'),
         who_line=who_line(meta), clock_note=CLOCK_NOTE, notes_block=notes_block, topic_line=_topic_line(meta),
         transcript=os.path.relpath(tpath, course_dir))
     if ai_backend() == 'gemini':

@@ -218,7 +218,7 @@ class App:
 
         # קורסים
         self.sem = self.settings.get('semester')
-        if not self.sem or not core.courses(self.sem):
+        if not self.sem or not os.path.isdir(self.sem):
             self.sem = core.SEMESTER_DIR
         self.q_lbl = tk.Label(body, text='איזה שיעור?' + RLM, font=(FB, 12), bg=BG, fg=INK)
         self.q_lbl.pack(anchor='e', pady=(0, P(6)))
@@ -229,6 +229,21 @@ class App:
         self.tiles_box.columnconfigure(1, weight=1, uniform='c')
         self.tiles = {}
         self.course = None
+        self.newc = tk.Frame(body, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE,
+                             highlightcolor=BLUE)
+        self.newc.pack(fill='x', pady=(P(2), 0))
+        self.cph = 'חיפוש או קורס חדש…' + RLM
+        self.add_btn = RoundButton(self.newc, s, '+ קורס חדש', GREEN, GREEN_H, self.add_course, height=34, size=10)
+        self.add_btn.config(width=P(110))
+        self.add_btn.pack(side='left', padx=P(5), pady=P(4))
+        self.cent = tk.Entry(self.newc, justify='right', font=(F, 11), relief='flat', bd=0, bg=CARD, fg=MUTED,
+                             insertbackground=INK)
+        self.cent.pack(side='right', fill='x', expand=True, padx=(0, P(10)), pady=P(6))
+        self.cent.insert(0, self.cph)
+        self.cent.bind('<FocusIn>', lambda e: self._cph(True))
+        self.cent.bind('<FocusOut>', lambda e: self._cph(False))
+        self.cent.bind('<KeyRelease>', lambda e: e.keysym != 'Return' and self.refresh_courses(self.course_text()))
+        self.cent.bind('<Return>', lambda e: self.add_course())
 
         # מתגים
         opts = self.opts = tk.Frame(body, bg=CARD, highlightthickness=max(1, round(s)), highlightbackground=LINE)
@@ -363,6 +378,7 @@ class App:
         P = lambda v: int(v * self.s)
         if on:
             self.tiles_box.pack_forget()
+            self.newc.pack_forget()
             self.ef.pack_forget()
             self.sem_lbl.pack_forget()
             self.q_lbl.config(text=meta['course'], font=(FB, 15))
@@ -373,6 +389,7 @@ class App:
             self.topic_lbl.pack_forget()
             self.q_lbl.config(text='איזה שיעור?' + RLM, font=(FB, 12))
             self.tiles_box.pack(fill='x', after=self.q_lbl)
+            self.newc.pack(fill='x', pady=(P(2), 0), after=self.tiles_box)
             self.ef.pack(fill='x', pady=(P(12), 0), after=self.opts)
             self.sem_lbl.pack(anchor='e', pady=(P(4), 0), after=self.bg_status)
 
@@ -382,30 +399,42 @@ class App:
 
     # ---------- קורסים ותיקייה ----------
 
-    def refresh_courses(self):
+    def refresh_courses(self, flt=''):
         for w in self.tiles_box.winfo_children():
             w.destroy()
-        self.courses = core.courses(self.sem)
+        self.courses = core.courses(self.sem) if self.sem else []
         self.tiles = {}
         g = int(3 * self.s)
-        for i, c in enumerate(self.courses):
+        recent = [c for c in self.settings.get('recent', []) if c in self.courses]
+        order = recent + [c for c in self.courses if c not in recent]
+        if flt:
+            order = [c for c in order if flt.strip() in c]
+        shown = order[:4]                       # עד 4 כפתורים – שהחלון לא יגלוש גם במסך קטן
+        if self.course in self.courses and self.course not in shown and not flt:
+            shown = [self.course] + shown[:3]
+        for i, c in enumerate(shown):
             t = Tile(self.tiles_box, self.s, c, self.select_course)
             col = 1 - i % 2                      # מימין לשמאל: הראשון בעמודה הימנית
             t.grid(row=i // 2, column=col, sticky='nsew', pady=(0, 2 * g),
                    padx=(g, 0) if col == 1 else (0, g))
             self.tiles[c] = t
-        parts = os.path.normpath(self.sem).split(os.sep)
-        self.sem_lbl.config(text='הקורסים מתוך: ' + ' / '.join(parts[-2:]) + '   (לשינוי בסמסטר הבא – לחץ כאן)')
-        last = self.settings.get('course')
+        parts = os.path.normpath(self.sem).split(os.sep) if self.sem else []
+        self.sem_lbl.config(text=(f'הקורסים מתוך התיקייה "{parts[-1]}"   (לשינוי – לחצו כאן)') if self.sem
+                            else 'עוד לא נבחרה תיקייה ראשית לקורסים – לחצו כאן')
+        last = self.course or self.settings.get('course')
         self.course = None
         if last in self.tiles:
             self.select_course(last)
         else:
             for t in self.tiles.values():
                 t.style()
+        if not self.courses:
+            self.bg_status.config(text='אין עדיין קורסים. כתבו שם של קורס ולחצו "+ קורס חדש".', fg=MUTED)
 
     def select_course(self, c):
         self.course = c
+        rec = [x for x in self.settings.get('recent', []) if x != c]
+        self.settings['recent'] = ([c] + rec)[:12]
         for name, t in self.tiles.items():
             t.selected = (name == c)
             t.style()
@@ -414,11 +443,59 @@ class App:
         for t in self.tiles.values():
             t.enabled = en
             t.style()
+        self.cent.config(state='normal' if en else 'disabled')
+        self.add_btn.set(enabled=en)
+
+    def _cph(self, focus):
+        if focus and self.cent.get() == self.cph:
+            self.cent.delete(0, 'end')
+            self.cent.config(fg=INK)
+        elif not focus and not self.cent.get().strip():
+            self.cent.delete(0, 'end')
+            self.cent.insert(0, self.cph)
+            self.cent.config(fg=MUTED)
+
+    def course_text(self):
+        t = self.cent.get().strip()
+        return '' if t == self.cph else t
+
+    def add_course(self):
+        """מה שהוקלד: קורס קיים ← בוחרים בו; שם דומה לקיים ← שואלים; אחרת ← יוצרים תיקייה חדשה."""
+        name = ' '.join(self.course_text().split())
+        if not name:
+            self.cent.focus_set()
+            return False
+        if not self.sem or not os.path.isdir(self.sem):
+            self.first_pick()
+            if not self.sem or not os.path.isdir(self.sem):
+                return False
+        allc = core.courses(self.sem)
+        exact = [c for c in allc if c == name]
+        if exact:
+            chosen = exact[0]
+        else:
+            sim = core.similar_course(name, allc)
+            if sim and messagebox.askyesno('הקלטת שיעור', f'כבר יש קורס בשם "{sim}".\nהתכוונת אליו?' + RLM):
+                chosen = sim
+            else:
+                try:
+                    chosen = core.create_course(self.sem, name)
+                except Exception as e:
+                    messagebox.showinfo('הקלטת שיעור', f'לא הצלחתי ליצור את הקורס: {e}')
+                    return False
+                self.bg_status.config(text=f'נוצרה תיקייה לקורס "{chosen}". אפשר לשים בה סילבוס ומאמרים, והעוזר ישתמש בהם.',
+                                      fg=GREEN)
+        self.cent.delete(0, 'end')
+        self.course = chosen
+        self.refresh_courses()
+        self.select_course(chosen)
+        self.root.focus_set()
+        return True
 
     def first_run(self):
         if core.profile() is None:
             self.ask_profile()
-        if not self.courses:
+        if not self.settings.get('semester') and not self.courses:
             self.first_pick()
 
     def ask_profile(self):
@@ -468,22 +545,19 @@ class App:
         self.root.wait_window(d)
 
     def first_pick(self):
-        messagebox.showinfo('הקלטת שיעור', 'פעם אחת בלבד: בחר בדרייב את התיקייה שבה נמצאות תיקיות הקורסים.\n'
-                                          'מעכשיו התוכנה תזכור אותה ורק תשאל איזה שיעור.')
+        messagebox.showinfo('הקלטת שיעור', 'פעם אחת בלבד: בחרו את התיקייה הראשית של הקורסים (למשל "הקלטות זום").\n'
+                                          'בתוכה יש תיקייה לכל קורס, וקורס חדש אפשר ליצור ישר מהתוכנה.')
         self.pick_semester()
 
     def pick_semester(self):
         if self.rec is not None:
             return
-        d = filedialog.askdirectory(title='בחר את התיקייה בדרייב שבה נמצאות תיקיות הקורסים',
+        d = filedialog.askdirectory(title='בחרו את התיקייה הראשית של הקורסים (למשל "הקלטות זום")',
                                     initialdir=os.path.dirname(self.sem) if self.sem else os.path.expanduser('~'),
                                     mustexist=True)
         if not d:
             return
         d = os.path.normpath(d)
-        if not core.courses(d):
-            messagebox.showinfo('הקלטת שיעור', 'בתיקייה הזו אין תיקיות של קורסים. בחר את התיקייה שהקורסים נמצאים בתוכה.')
-            return
         self.sem = d
         self.settings['semester'] = d
         save_settings(self.settings)
@@ -518,6 +592,8 @@ class App:
                 self.btn.set(text='מסיים...', enabled=False)
 
     def start(self):
+        if self.course_text() and not self.add_course():
+            return
         if not self.course:
             messagebox.showinfo('הקלטת שיעור', 'בחר קודם שיעור מהרשימה.')
             return
