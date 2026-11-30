@@ -349,6 +349,10 @@ class App:
         self.cent.bind('<FocusOut>', lambda e: self._cph(False))
         self.cent.bind('<KeyRelease>', lambda e: e.keysym != 'Return' and self.refresh_courses(self.course_text()))
         self.cent.bind('<Return>', lambda e: self.add_course())
+        self.dest_lbl = tk.Label(body, text='', font=(F, 9), bg=BG, fg=ACCENT, cursor='hand2', anchor='e', justify='right')
+        self.dest_lbl.pack(fill='x', pady=(P(5), 0))
+        self.dest_lbl.config(wraplength=P(400))
+        self.dest_lbl.bind('<Button-1>', lambda e: self.open_dest())
         self.cent.bind('<FocusIn>', lambda e: self.newc.set_outline(ACCENT), add='+')
         self.cent.bind('<FocusOut>', lambda e: self.newc.set_outline(LINE), add='+')
 
@@ -398,6 +402,11 @@ class App:
         self.state_dot.pack(side='right', padx=(P(6), 0))
         self.state_lbl = tk.Label(st, text='מקליט', font=(FB, 11), bg=CARD, fg=RED)
         self.state_lbl.pack(side='right')
+        self.where_lbl = tk.Label(card, text='', font=(F, 9), bg=CARD, fg=ACCENT, cursor='hand2', anchor='e',
+                                  justify='right')
+        self.where_lbl.pack(fill='x')
+        self.where_lbl.config(wraplength=P(360))
+        self.where_lbl.bind('<Button-1>', lambda e: self.open_where())
         self.meter = tk.Canvas(card, width=P(40), height=P(40), bg=CARD, highlightthickness=0)
         self.meter.pack(fill='x', pady=(P(6), P(4)))
         # שליטה בהקלטה: סיום, השהיה, ומחיקה (כשהתחילו בטעות)
@@ -507,6 +516,7 @@ class App:
             self.newc.pack_forget()
             self.ef.pack_forget()
             self.sem_lbl.pack_forget()
+            self.dest_lbl.pack_forget()
             self.q_lbl.config(text=meta['course'], font=(FB, 15))
             if meta.get('topic'):
                 self.topic_lbl.config(text=meta['topic'])
@@ -516,6 +526,7 @@ class App:
             self.q_lbl.config(text='איזה שיעור?' + RLM, font=(FB, 12))
             self.tiles_box.pack(fill='x', after=self.q_lbl)
             self.newc.pack(fill='x', pady=(P(2), 0), after=self.tiles_box)
+            self.dest_lbl.pack(fill='x', pady=(P(5), 0), after=self.newc)
             self.ef.pack(fill='x', pady=(P(12), 0), after=self.opts)
             self.sem_lbl.pack(anchor='e', pady=(P(4), 0), after=self.bg_status)
 
@@ -557,6 +568,32 @@ class App:
         if not self.courses:
             self.bg_status.config(text='אין עדיין קורסים. כתבו שם של קורס ולחצו "+ קורס חדש".', fg=MUTED)
 
+    def dest_text(self):
+        if not self.course or not self.sem:
+            return ''
+        sub = core.lessons_sub()
+        parts = [os.path.basename(os.path.normpath(self.sem)), self.course] + ([sub] if sub else [])
+        return 'השיעורים נשמרים ב: ' + ' › '.join(parts)
+
+    def open_dest(self):
+        if self.course and self.sem:
+            sub = core.lessons_sub()
+            d = os.path.join(self.sem, self.course, sub) if sub else os.path.join(self.sem, self.course)
+            self._open(d if os.path.isdir(d) else os.path.join(self.sem, self.course))
+
+    def open_where(self):
+        pipe = self.pipe
+        if pipe is not None:
+            self._open(pipe.lesson_dir if pipe.lesson_dir and os.path.isdir(pipe.lesson_dir)
+                       else core.lesson_where(pipe.meta)[1])
+
+    def show_where(self):
+        pipe = self.pipe
+        if pipe is None:
+            return
+        txt = core.lesson_where(pipe.meta)[0]
+        self.where_lbl.config(text=('נשמר ב: ' if pipe.finished and pipe.ok else 'יישמר ב: ') + txt)
+
     def select_course(self, c):
         self.course = c
         rec = [x for x in self.settings.get('recent', []) if x != c]
@@ -564,6 +601,7 @@ class App:
         for name, t in self.tiles.items():
             t.selected = (name == c)
             t.style()
+        self.dest_lbl.config(text=self.dest_text())
 
     def set_tiles_enabled(self, en):
         for t in self.tiles.values():
@@ -828,6 +866,7 @@ class App:
         self.show_card()
         self.status.config(text='מקליט...', fg=MUTED)
         self.bg_status.config(text='')
+        self.show_where()
 
     def check_pending(self):
         pend = core.pending_lessons()
@@ -887,7 +926,8 @@ class App:
         return {'active': True, 'course': m['course'], 'date': m['date'], 'topic': m.get('topic', ''),
                 'started': m.get('started', '')[11:16], 'user': (core.profile() or {}).get('name', ''),
                 'recording': recording, 'paused': paused, 'elapsed': rec.elapsed() if rec else 0, 'phase': phase,
-                'status': pipe.status, 'mic_on': bool(rec and rec.mic_on), 'live': pipe.snapshot()}
+                'status': pipe.status, 'mic_on': bool(rec and rec.mic_on), 'live': pipe.snapshot(),
+                'where': core.lesson_where(m)[0]}
 
     # ---------- ציור ----------
 
@@ -1027,6 +1067,7 @@ class App:
                     self.bg_status.config(text='ההקלטה נמחקה. לא נשמר כלום.', fg=MUTED)
                 elif pipe.ok:
                     self.set_state_label('מוכן', GREEN)
+                    self.show_where()
                     for w in (self.meter, self.steps, self.view_btn):   # בסוף שיעור – רק מה שצריך
                         w.pack_forget()
                     self.status.config(text=pipe.status, fg=GREEN)

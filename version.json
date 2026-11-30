@@ -1,11 +1,11 @@
 {
-    "version":  "1.2.2",
+    "version":  "1.2.3",
     "min_installer":  "1.1.0",
-    "notes":  "חדש: דף סיכום ללמידה עם כרטיסיות, שאלות חזרה וקפיצה לתמליל, תצוגה חיה בעיצוב חדש, וקריאת מצגות מתיקיית הקורס.",
+    "notes":  "חדש: התמליל מופיע תוך שניות מהדיבור, זיהוי נכון יותר של מי מדבר, ושורה שמראה בדיוק איפה כל שיעור נשמר.",
     "files":  {
-                  "lesson_core.py":  "2667d813ad374aaee4e71bacea72d4025c9849bc38867ba1918bee9c4efa8465",
-                  "lesson_recorder.pyw":  "967405a8f49a78427b61e061c5dcc697c79c590a52565c73a99bfc1c73cb6aac",
-                  "live_view.html":  "e2c198c08afe11105904f59a556795eab0229028ace37a333d2906e619494678"
+                  "lesson_core.py":  "979cfb88a723c61aaab93df4b816c5d3a1644dc090a1cfae2b2af3358410038c",
+                  "lesson_recorder.pyw":  "b22e9b95b9c83d150615071c401130a68b8a21e34e16e8d0b0ff1856fee261c5",
+                  "live_view.html":  "5a765ceb208d2d3051e572aa41993a8318d0e515546bf01d01ee17e52f8628b0"
               },
-    "published":  "2026-11-30T19:23:55"
+    "published":  "2026-11-30T19:43:51"
 }

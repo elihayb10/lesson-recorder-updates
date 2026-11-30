@@ -23,16 +23,21 @@ WORK_ROOT = os.environ.get('LESSON_WORK_ROOT') or os.path.join(
     os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'lesson-recorder')
 MODELS = os.path.join(os.path.expanduser('~'), '.cache', 'whisper-models')
 MODEL = 'ivrit-large-v3-turbo.bin'
-CHUNK_SEC = int(os.environ.get('LESSON_CHUNK_SEC', '30'))   # קטע תמלול = חצי דקה, כדי שהתמליל החי יתעדכן כמעט בזמן אמת
+CHUNK_SEC = int(os.environ.get('LESSON_CHUNK_SEC', '30'))   # שיעורים ישנים: קטעים קבועים של חצי דקה
+CHUNK_MIN, CHUNK_MAX = 6.0, 14.0   # קטע חדש: נחתך ברגע שקט אחרי 6 שניות, ולכל היותר אחרי 14
+CUT_RMS = 0.006                   # מתחת לזה – רגע שקט שאפשר לחתוך בו בלי לקטוע מילה
+BATCH_MAX = 28.0                  # כמה שניות מתמללים בהרצה אחת (חלון אחד של המודל)
 LIVE_EVERY = int(os.environ.get('LESSON_LIVE_SEC', '0')) or None   # None = לפי claude.json (ברירת מחדל 45)
 MAX_LIVE_LINES = 400
 RATE = 16000
 NO_WINDOW = 0x08000000
 LESSONS_SUB = 'זום'
 SOUND_RMS = 0.003      # מעל זה נחשב "יש קול"
-DUCK_RMS = 0.02        # כשהזום מדבר מעל זה – המיקרופון מונמך (מונע הד מהרמקולים)
+DUCK_RMS = 0.006       # כשהזום מדבר מעל זה – המיקרופון מונמך (מונע הד מהרמקולים)
 DUCK_GAIN = 0.25
 SILENT_CHUNK_RMS = 0.002  # קטע שקט לגמרי לא נשלח לתמלול (מונע "הזיות" של המודל)
+ZOOM_ON_RMS = 0.004       # הזום "מדבר" (מישהו בשיעור מדבר)
+MIC_ON_RMS = 0.01         # המיקרופון קולט דיבור
 
 os.makedirs(WORK_ROOT, exist_ok=True)
 
@@ -255,7 +260,7 @@ def new_lesson(course, topic, sem=None, mic=True, live=True):
     work = os.path.join(WORK_ROOT, lid)
     os.makedirs(work, exist_ok=True)
     meta = dict(id=lid, course=course, topic=topic.strip(), date=now.strftime('%Y-%m-%d'),
-                semester_dir=sem or SEMESTER_DIR, mic=bool(mic), live=bool(live), chunk_sec=CHUNK_SEC,
+                semester_dir=sem or SEMESTER_DIR, mic=bool(mic), live=bool(live), chunk_sec=int(CHUNK_MAX), chunking='var',
                 lessons_sub=lessons_sub(),
                 started=now.isoformat(timespec='seconds'), status='recording')
     save_meta(work, meta)
@@ -275,6 +280,21 @@ def pending_lessons():
             if m.get('status') != 'done' and glob.glob(os.path.join(d, 'chunk_*.wav')):
                 out.append((d, m))
     return out
+
+
+def lesson_where(meta):
+    """איפה השיעור נשמר: (טקסט קריא, תיקייה לפתיחה). לפני הסוף – התיקייה של הקורס."""
+    sem = sem_dir(meta)
+    parts = [os.path.basename(os.path.normpath(sem)) if sem else '', meta['course']]
+    if lsub(meta):
+        parts.append(lsub(meta))
+    if meta.get('lesson_dir'):
+        parts.append(os.path.basename(meta['lesson_dir']))
+        target = meta['lesson_dir']
+    else:
+        parts.append(meta['date'] + (f' - {safe_name(meta["topic"])}' if meta.get('topic') else ''))
+        target = os.path.join(sem, meta['course'])
+    return ' › '.join(p for p in parts if p), target
 
 
 def lesson_dir(meta):
@@ -348,20 +368,41 @@ class Recorder:
         self.written = 0
 
     def start(self):
-        ff = find_ffmpeg()
-        self._fflog = open(os.path.join(self.work, 'ffmpeg_rec.log'), 'wb')
         self._elog = open(os.path.join(self.work, 'energy.txt'), 'a', encoding='ascii', buffering=1)
-        self.ff = subprocess.Popen(
-            [ff, '-v', 'error', '-y', '-f', 's16le', '-ar', str(RATE), '-ac', '1', '-i', 'pipe:0',
-             '-f', 'segment', '-segment_time', str(CHUNK_SEC), '-reset_timestamps', '1',
-             '-c:a', 'pcm_s16le', 'chunk_%03d.wav'],
-            cwd=self.work, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._fflog,
-            creationflags=NO_WINDOW)
+        self._cparts, self._clen, self._cidx, self._cstart = [], 0, 0, 0.0
         self.t0 = time.time()
         self.last_sound = self.t0
         for src in (self.loop, self.mic):
             threading.Thread(target=self._capture, args=(src,), daemon=True).start()
         threading.Thread(target=self._mixer, daemon=True).start()
+
+    def _add(self, y):
+        """מוסיף שמע לקטע הנוכחי, וסוגר אותו ברגע שקט (או כשהוא ארוך מדי) – כדי שיתומלל מיד."""
+        self._cparts.append((y * 32767).astype('<i2').tobytes())
+        self._clen += len(y)
+        dur = self._clen / RATE
+        quiet = float(np.sqrt(np.mean(y[-RATE // 10:] ** 2))) < CUT_RMS if len(y) else True
+        if dur >= CHUNK_MAX or (dur >= CHUNK_MIN and quiet):
+            self._flush()
+
+    def _flush(self):
+        if not self._clen:
+            return
+        import wave
+        dur = self._clen / RATE
+        name = os.path.join(self.work, f'chunk_{self._cidx:04d}.wav')
+        tmp = name[:-4] + '.part'
+        with wave.open(tmp, 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(b''.join(self._cparts))
+        with open(os.path.join(self.work, 'chunks.jsonl'), 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'i': self._cidx, 'start': round(self._cstart, 3), 'dur': round(dur, 3)}) + '\n')
+        os.replace(tmp, name)              # הקובץ מופיע רק כשהוא שלם
+        self._cidx += 1
+        self._cstart += dur
+        self._cparts, self._clen = [], 0
 
     def stop(self):
         self.resume()
@@ -528,7 +569,7 @@ class Recorder:
                     self.level = float(np.sqrt(np.mean(y * y)))
                     if ra > SOUND_RMS:
                         self.last_sound = time.time()
-                    self.ff.stdin.write((y * 32767).astype('<i2').tobytes())
+                    self._add(y)
                     written += n
                     self.written = written
                 if stop:
@@ -538,14 +579,10 @@ class Recorder:
             log('mixer error: ' + traceback.format_exc())
         finally:
             try:
-                self.ff.stdin.close()
+                self._flush()
             except Exception:
-                pass
-            try:
-                self.ff.wait(timeout=60)
-            except Exception:
-                self.ff.kill()
-            for fh in (self._fflog, self._elog):
+                log('flush error: ' + traceback.format_exc())
+            for fh in (self._elog,):
                 try:
                     fh.close()
                 except Exception:
@@ -566,7 +603,7 @@ USAGE_PATH = os.path.join(WORK_ROOT, 'usage.jsonl')
 
 
 def claude_cfg():
-    d = {'live_model': 'sonnet', 'ask_model': 'sonnet', 'final_model': None, 'live_every': 45,
+    d = {'live_model': 'sonnet', 'ask_model': 'sonnet', 'final_model': None, 'live_every': 30,
          'monthly_cap_usd': 60, 'api_models': {}}
     try:
         with open(CFG_PATH, encoding='utf-8') as f:
@@ -1344,6 +1381,7 @@ class Pipeline(threading.Thread):
                                  if self.live_updated else ''),
                 'digest_ready': bool(self.digest),
                 'minutes': round(self.raw[-1][0] / 60) if self.raw else 0,
+                'lag': round(self.lag()) if self.rec is not None else 0,
                 'chat': [dict(c) for c in self.chat],
                 'marks': list(self.marks),
                 'rev': self.rev,
@@ -1438,7 +1476,7 @@ class Pipeline(threading.Thread):
     # --- תמלול ---
 
     def _who(self, st, en):
-        """'me' אם רוב הקול בקטע הזמן הגיע מהמיקרופון של המשתמש/ת (לפי energy.txt של המקליט)."""
+        """'me' אם בקטע הזמן דיבר/ה המשתמש/ת במיקרופון (לפי energy.txt של המקליט)."""
         path = os.path.join(self.work, 'energy.txt')
         if not os.path.exists(path):
             return None
@@ -1458,12 +1496,57 @@ class Pipeline(threading.Thread):
         rows = [r for r in self._e if st - 0.2 <= r[0] <= en + 0.2]
         if not rows:
             return None
-        ma = sum(r[1] for r in rows) / len(rows)
-        mb = sum(r[2] for r in rows) / len(rows)
-        return 'me' if (mb > 0.01 and mb > ma * 1.5) else None
+        # "אני" רק כשהמיקרופון קולט דיבור והזום שקט באותו רגע. כשמישהו מדבר בזום, המיקרופון של מחשב נייד
+        # קולט אותו מהרמקולים (הד) – ולכן עוצמה במיקרופון לבדה לא אומרת שזה המשתמש/ת.
+        # כשהמשתמש/ת מדבר/ת בזום, הקול שלו/ה לא חוזר דרך הרמקולים, כך שהזום שקט.
+        zoom = sum(1 for r in rows if r[1] >= ZOOM_ON_RMS)
+        me = sum(1 for r in rows if r[2] >= MIC_ON_RMS and r[1] < ZOOM_ON_RMS)
+        return 'me' if (me >= 5 and me >= 0.5 * len(rows) and me > 3 * zoom) else None
 
     def _chunks(self):
-        return sorted(glob.glob(os.path.join(self.work, 'chunk_*.wav')))
+        return sorted(glob.glob(os.path.join(self.work, 'chunk_*.wav')),
+                      key=lambda c: int(re.search(r'chunk_(\d+)', c).group(1)))
+
+    def _span(self, chunk):
+        """(שנייה בהקלטה שבה הקטע מתחיל, אורך). קטעים חדשים – לפי chunks.jsonl; ישנים – קבועים."""
+        idx = int(re.search(r'chunk_(\d+)', chunk).group(1))
+        if self.meta.get('chunking') == 'var':
+            p = os.path.join(self.work, 'chunks.jsonl')
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                sz = -1
+            if getattr(self, '_spans_sz', None) != sz:
+                spans = {}
+                try:
+                    with open(p, encoding='utf-8') as f:
+                        for line in f:
+                            try:
+                                o = json.loads(line)
+                                spans[o['i']] = (o['start'], o['dur'])
+                            except Exception:
+                                pass
+                except OSError:
+                    pass
+                self._spans, self._spans_sz = spans, sz
+            if idx in self._spans:
+                return self._spans[idx]
+        try:
+            dur = max(0.0, (os.path.getsize(chunk) - 44) / 2 / RATE)
+        except OSError:
+            dur = float(self.chunk_sec)
+        return idx * self.chunk_sec, dur
+
+    def lag(self):
+        """בכמה שניות התמליל מפגר אחרי ההקלטה (רק בזמן הקלטה)."""
+        if not self._rec_running():
+            return 0
+        done = [c for c in self._chunks() if os.path.exists(c[:-4] + '.json')]
+        upto = 0
+        if done:
+            st, du = self._span(done[-1])
+            upto = st + du
+        return max(0, self.rec.written / RATE - upto)
 
     def _rec_running(self):
         return self.rec is not None and not self.rec.finished
@@ -1496,18 +1579,33 @@ class Pipeline(threading.Thread):
                     break
                 running = self._rec_running()
                 ch = self._chunks()
+                legacy = self.meta.get('chunking') != 'var'     # בקטעים ישנים הקובץ האחרון עוד נכתב
                 todo = [c for i, c in enumerate(ch)
-                        if not os.path.exists(c[:-4] + '.json') and (not running or i < len(ch) - 1)]
+                        if not os.path.exists(c[:-4] + '.json') and (not running or not legacy or i < len(ch) - 1)]
                 if todo:
-                    self._transcribe(todo[0])
+                    # מתמללים בבת אחת את כל מה שהצטבר (עד 28 שניות): מחשב מהיר מקבל קטע קצר מיד,
+                    # ומחשב איטי מקבל אצווה גדולה יותר ולא נגרר אחורה
+                    batch, tot = [], 0.0
+                    for c in todo:
+                        d = self._span(c)[1]
+                        if batch and tot + d > BATCH_MAX:
+                            break
+                        batch.append(c)
+                        tot += d
+                    self._transcribe(batch)
                     self._refresh_raw()
                     continue
                 self.n_done = sum(os.path.exists(c[:-4] + '.json') for c in ch)
                 if not running:
                     break
-                mins = round(self.n_done * self.chunk_sec / 60)
-                self.status = f'מתמלל תוך כדי: {mins} דקות תומללו' if mins else 'ממתין לדקה הראשונה של ההקלטה...'
-                time.sleep(2)
+                lag = self.lag()
+                if not self.n_done:
+                    self.status = 'מקשיב… המשפט הראשון יופיע בעוד כמה שניות'
+                elif lag > 45:
+                    self.status = f'מתמלל תוך כדי, באיחור של כ-{int(lag)} שניות (המחשב עמוס)'
+                else:
+                    self.status = 'מתמלל בזמן אמת'
+                time.sleep(0.5)
             self.transcribed_all = True
             if self.cancelled:
                 for _ in range(150):                 # מחכים שההקלטה תשחרר את הקבצים
@@ -1528,21 +1626,31 @@ class Pipeline(threading.Thread):
             self.transcribed_all = True
             self.finished = True
 
-    def _transcribe(self, chunk):
-        idx = int(re.search(r'chunk_(\d+)', chunk).group(1))
+    def _transcribe(self, chunks):
+        """מתמלל קטע אחד או כמה קטעים רצופים בהרצה אחת של המודל, ושומר json לכל קטע."""
+        if isinstance(chunks, str):
+            chunks = [chunks]
+        spans = [self._span(c) for c in chunks]
+        t0 = spans[0][0]
         if self.rec is None or self.rec.finished:
-            self.status = f'מתמלל את מה שנאמר ב-{self.ct(idx * self.chunk_sec)}...'
-        raw = np.fromfile(chunk, dtype='<i2', offset=44).astype(np.float32) / 32768.0
+            self.status = f'מתמלל את מה שנאמר ב-{self.ct(t0)}...'
+        parts = [np.fromfile(c, dtype='<i2', offset=44) for c in chunks]
+        pcm = np.concatenate(parts) if parts else np.zeros(0, '<i2')
+        raw = pcm.astype(np.float32) / 32768.0
         segs = []
         if raw.size and float(np.sqrt(np.mean(raw * raw))) > SILENT_CHUNK_RMS:
-            tag = f'lr_{self.meta["id"]}_{idx:03d}'
+            idx = int(re.search(r'chunk_(\d+)', chunks[0]).group(1))
+            tag = f'lr_{self.meta["id"]}_{idx:04d}'
             dst = os.path.join(MODELS, tag + '.json')
+            src = os.path.join(self.work, 'batch.pcm')
+            pcm.tofile(src)
+            started = time.time()
             for gpu in (['true', 'false'] if self.gpu else ['false']):
                 if os.path.exists(dst):
                     os.remove(dst)
                 # שמות יחסיים בתוך תיקיית המודלים: מסנן whisper של ffmpeg לא מקבל נתיב עם אות כונן
                 r = subprocess.run(
-                    [self.ff, '-v', 'error', '-y', '-f', 's16le', '-ar', str(RATE), '-ac', '1', '-i', chunk,
+                    [self.ff, '-v', 'error', '-y', '-f', 's16le', '-ar', str(RATE), '-ac', '1', '-i', src,
                      '-af', f'whisper=model={MODEL}:language=he:queue=30:destination={tag}.json'
                             f':format=json:use_gpu={gpu}', '-f', 'null', '-'],
                     cwd=MODELS, capture_output=True, creationflags=NO_WINDOW, timeout=3600)
@@ -1553,6 +1661,11 @@ class Pipeline(threading.Thread):
                     self.gpu = False
             else:
                 raise RuntimeError('התמלול נכשל (פרטים ב-log.txt)')
+            took = time.time() - started
+            audio = raw.size / RATE
+            if not getattr(self, '_speed_logged', False) or took > audio:
+                log(f'whisper: {audio:.1f}s audio in {took:.1f}s (gpu={self.gpu})')
+                self._speed_logged = True
             if os.path.exists(dst):
                 with open(dst, encoding='utf-8', errors='replace') as f:
                     for line in f:
@@ -1566,15 +1679,24 @@ class Pipeline(threading.Thread):
                             if not m:
                                 continue
                             o = {'start': int(m.group(1)), 'text': m.group(2).replace('\\"', '"')}
-                        st = idx * self.chunk_sec + o['start'] / 1000.0
-                        en = idx * self.chunk_sec + o.get('end', o['start'] + 2000) / 1000.0
+                        st = t0 + o['start'] / 1000.0
+                        en = t0 + o.get('end', o['start'] + 2000) / 1000.0
                         seg = {'t': st, 'text': o['text'].strip()}
                         if self._who(st, en) == 'me':
                             seg['who'] = 'me'
                         segs.append(seg)
                 os.remove(dst)
-        with open(chunk[:-4] + '.json', 'w', encoding='utf-8') as f:
-            json.dump(segs, f, ensure_ascii=False)
+            try:
+                os.remove(src)
+            except OSError:
+                pass
+        # כל משפט נשמר בקטע שבו הוא מתחיל
+        for i, c in enumerate(chunks):
+            st, du = spans[i]
+            last = i == len(chunks) - 1
+            mine = [g for g in segs if g['t'] >= st - (0.5 if i == 0 else 0) and (last or g['t'] < st + du)]
+            with open(c[:-4] + '.json', 'w', encoding='utf-8') as f:
+                json.dump(mine, f, ensure_ascii=False)
 
     # --- השכבה החכמה: תיקון תמליל + סיכום חי + הצלבה ---
 
@@ -1603,7 +1725,7 @@ class Pipeline(threading.Thread):
                 time.sleep(3)
                 continue
             span = pending[-1][0] - pending[0][0]
-            due = final or (time.time() - last >= (LIVE_EVERY or claude_cfg()['live_every']) and (span >= 20 or len(pending) >= 4))
+            due = final or (time.time() - last >= (LIVE_EVERY or claude_cfg()['live_every']) and (span >= 15 or len(pending) >= 3))
             if not due:
                 time.sleep(3)
                 continue
@@ -1757,7 +1879,7 @@ class Pipeline(threading.Thread):
         shutil.rmtree(work, ignore_errors=True)
         self.ok = True
         self.phase = 'done'
-        self.status = 'הסיכום מוכן ונשמר בתיקיית הקורס, עם דף לימוד אינטראקטיבי.'
+        self.status = 'הסיכום מוכן ונשמר: דף לימוד, מסמך וורד ותמליל.'
         log(f'done {meta["id"]} -> {ldir}')
 
 

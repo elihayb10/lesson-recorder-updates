@@ -603,7 +603,7 @@ async function tick() {
   const L = st.live || {};
   USER = st.user || USER;
   $('course').textContent = st.course;
-  $('topic').textContent = [st.topic, st.started ? 'התחיל ב-' + st.started : st.date].filter(Boolean).join('   ');
+  $('topic').textContent = [st.topic, st.started ? 'התחיל ב-' + st.started : st.date, st.where ? (st.phase === 'done' ? 'נשמר ב: ' : 'יישמר ב: ') + st.where : ''].filter(Boolean).join('   ·   ');
   document.title = (st.recording ? '● ' : '') + st.course;
   isPaused = !!st.paused;
   $('clock').className = 'clock' + (st.paused ? ' paused' : st.recording ? ' rec' : '');
@@ -620,6 +620,7 @@ async function tick() {
   else if (st.recording) parts.push(st.mic_on ? 'מקליט את הזום ואותך' : 'מקליט את הזום, בלי המיקרופון שלך');
   else parts.push(esc(st.status || ''));
   if (L.minutes) parts.push(`תומללו <b>${L.minutes}</b> דקות`);
+  if (st.recording && L.lag > 45) parts.push(`התמליל באיחור של כ-<b>${L.lag}</b> שניות`);
   if (L.live_on) {
     parts.push('עוזר חכם' + (L.backend ? ' · ' + esc(L.backend) : '') + ': <b>' + esc(L.live_status || '') + '</b>');
     parts.push(L.digest_ready ? 'חומר הקורס נטען' : 'קורא את חומר הקורס…');
@@ -631,7 +632,7 @@ async function tick() {
   $('upd').textContent = L.live_updated ? 'עודכן ב-' + L.live_updated : '';
 
   const done = $('done');
-  if (st.phase === 'done') { done.className = 'done'; done.style.display = 'block'; done.textContent = 'השיעור נגמר. הסיכום נשמר בתיקיית הקורס, ונפתח דף לימוד עם כרטיסיות ושאלות חזרה.'; }
+  if (st.phase === 'done') { done.className = 'done'; done.style.display = 'block'; done.textContent = 'השיעור נגמר. הסיכום נשמר ב: ' + (st.where || 'תיקיית הקורס') + '. בתיקייה: דף לימוד (סיכום.html), סיכום ב-Word ותמליל.'; }
   else if (st.phase === 'error') { done.className = 'done err'; done.style.display = 'block'; done.textContent = st.status; }
   else done.style.display = 'none';
 
