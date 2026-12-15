@@ -10,7 +10,7 @@
     סיכום.docx, סיכום.md, תמליל.txt
 קבצי עבודה זמניים: %LOCALAPPDATA%\\lesson-recorder\\<מזהה>\\ (נמחקים אחרי סיכום מוצלח).
 """
-import os, re, json, time, glob, queue, shutil, hashlib, threading, subprocess, datetime, traceback
+import os, re, ast, json, time, glob, queue, shutil, hashlib, threading, subprocess, datetime, traceback
 
 import numpy as np
 
@@ -167,12 +167,15 @@ def fmt_t(sec):
 
 DATE_DIR = re.compile(r'^\d{4}-\d{2}-\d{2}')   # תיקיית שיעור מתחילה בתאריך
 LESSONS_NEW = 'הקלטות זום'
-SKIP_FILES = {'claude.md', 'agents.md', 'readme.md'}   # קובצי הוראות, לא חומר קורס
+SUMMARIES_DIR = 'סיכומי שיעורים'                     # סיכומים ותמלילים של שיעורים (לא חומר קורס)
+GENERAL_NAME = 'סיכום כללי - מה למדנו עד עכשיו.md'   # הסיכום הכללי של הקורס, בתיקיית הקורס
+# קובצי הוראות והסיכום הכללי – לא חומר קורס (הסיכום הכללי נכנס לעוזר בנפרד, כדי שהתקציר לא ייבנה מחדש בכל שיעור)
+SKIP_FILES = {'claude.md', 'agents.md', 'readme.md', GENERAL_NAME.lower()}
 
 
 def skip_dir(d):
     """תיקיות שלא קוראים כחומר קורס: תיקיות ההקלטות והשיעורים, ותיקיות מוסתרות."""
-    return d in ('זום', LESSONS_NEW) or d.startswith(('.', '_')) or bool(DATE_DIR.match(d))
+    return d in ('זום', LESSONS_NEW, SUMMARIES_DIR) or d.startswith(('.', '_')) or bool(DATE_DIR.match(d))
 
 
 def pptx_text(p):
@@ -694,10 +697,11 @@ def run_claude(prompt, cwd, model=None, tools=None, timeout=900, purpose='', on_
 #   digest – תקציר חומר הקורס, פעם אחת לקורס: Sonnet 5.5. קורא את קבצי ה-PDF עצמם.
 #   final  – הסיכום הסופי, פעם אחת לשיעור: Opus 5.5 ($4/$20). זה התוצר שנשאר, שם האיכות הכי חשובה.
 # שיעור של 90 דקות יוצא בערך $0.5–$0.8. אפשר לשנות מודלים ב-claude.json: {"api_models": {"final": "claude-sonnet-5-5"}}
+#   general – עדכון "הסיכום הכללי" של הקורס בסוף כל שיעור: Sonnet 5.5 (בערך $0.1).
 API_MODELS = {'live': 'claude-haiku-5-5', 'ask': 'claude-sonnet-5-5', 'digest': 'claude-sonnet-5-5',
-              'final': 'claude-opus-5-5'}
-API_EFFORT = {'live': 'low', 'ask': 'medium', 'digest': 'medium', 'final': 'medium'}
-API_MAXTOK = {'live': 8000, 'ask': 4000, 'digest': 8000, 'final': 16000}
+              'final': 'claude-opus-5-5', 'general': 'claude-sonnet-5-5'}
+API_EFFORT = {'live': 'low', 'ask': 'medium', 'digest': 'medium', 'final': 'medium', 'general': 'medium'}
+API_MAXTOK = {'live': 8000, 'ask': 4000, 'digest': 8000, 'final': 16000, 'general': 12000}
 API_PRICES = {'claude-haiku-5-5': (0.10, 0.50), 'claude-sonnet-5-5': (2.0, 10.0), 'claude-opus-5-5': (4.0, 20.0)}
 CACHE_SPLIT = '=== הסיכום החי'      # מה שלפני הסימן הזה (הנחיות + תקציר החומר) קבוע לאורך השיעור ונשמר במטמון
 _API_DOWN = {'t': 0, 'why': ''}
@@ -968,10 +972,10 @@ def run_ai(prompt, cwd, kind='live', tools=None, timeout=900, purpose='', on_cos
                                on_cost=on_cost, docs=docs, timeout=min(timeout, 900))
             if b == 'gemini':
                 return run_gemini(prompt + (inline('gemini') if inline else NO_FILES),
-                                  kind='final' if kind in ('final', 'digest') else 'live',
+                                  kind='final' if kind in ('final', 'digest', 'general') else 'live',
                                   purpose=purpose, timeout=min(timeout, 600))
             cfg = claude_cfg()
-            model = {'live': cfg['live_model'], 'ask': cfg['ask_model']}.get(kind, cfg['final_model'])
+            model = {'live': cfg['live_model'], 'ask': cfg['ask_model'], 'general': cfg['ask_model']}.get(kind, cfg['final_model'])
             return run_claude(prompt, cwd, model=model, tools=tools, timeout=timeout, purpose=purpose, on_cost=on_cost)
         except Exception as e:
             last = e
@@ -1013,7 +1017,7 @@ def course_texts(course_dir, limit=60000):
     return ''.join(out)
 
 
-DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקורס "{course}" (סילבוס, מאמרים, ספרים, מצגות). החומרים יכולים להיות גם בתתי-תיקיות (למשל "מצגות וחומרים"). אל תפתח תיקיות של שיעורים מוקלטים: "הקלטות זום", "זום" או תיקיות ששמן מתחיל בתאריך.
+DIGEST_PROMPT = """בתיקייה הנוכחית נמצאים חומרי הקורס "{course}" (סילבוס, מאמרים, ספרים, מצגות). החומרים יכולים להיות גם בתתי-תיקיות (למשל "מצגות וחומרים"). אל תפתח תיקיות של שיעורים מוקלטים: "הקלטות זום", "זום", "סיכומי שיעורים" או תיקיות ששמן מתחיל בתאריך, ואל תקרא את הקובץ "{general}" (סיכום השיעורים, לא חומר קורס).
 קרא את החומרים וכתוב תקציר עבודה. התקציר ישמש בזמן השיעור לשני דברים: לתקן מילים שהתמלול האוטומטי שמע לא נכון, ולהצליב בין מה שהמרצה אומר לבין החומר.
 
 מבנה:
@@ -1060,7 +1064,7 @@ def course_digest(meta):
             return c['text']
     except Exception:
         pass
-    prompt = DIGEST_PROMPT.format(course=meta['course'])
+    prompt = DIGEST_PROMPT.format(course=meta['course'], general=GENERAL_NAME)
     docs, extra = course_blocks(course_dir) if api_available() else ([], '')
 
     def inline(b):
@@ -1078,16 +1082,157 @@ def course_digest(meta):
     return text
 
 
+# ---------- הסיכום הכללי של הקורס ("מה למדנו עד עכשיו") ----------
+# קובץ Markdown אחד בתיקיית הקורס. העוזר מקבל אותו בכל שיעור (תיקון חי, שאלות, סיכום סופי),
+# כדי לחבר בין מה שנאמר עכשיו לבין השיעורים הקודמים. בסוף כל שיעור הוא מתעדכן לבד מהסיכום החדש.
+
+GENERAL_LIMIT = 24000   # תווים שנכנסים לפרומפט (הסיכום עצמו מכוון ל-2500 מילים בערך)
+
+
+def general_path(meta):
+    return os.path.join(sem_dir(meta), meta['course'], GENERAL_NAME)
+
+
+def course_so_far(meta):
+    """הסיכום הכללי של השיעורים הקודמים, או '' אם עוד אין."""
+    try:
+        with open(general_path(meta), encoding='utf-8') as f:
+            return f.read().strip()[:GENERAL_LIMIT]
+    except Exception:
+        return ''
+
+
+GENERAL_PROMPT = """אתה מתחזק את "הסיכום הכללי" של הקורס "{course}": מסמך אחד שמסכם את כל מה שנלמד בקורס עד עכשיו, שיעור אחרי שיעור.
+המסמך משמש שני קוראים: {user}, שחוזר על החומר לקראת עבודה ומבחן, והעוזר הלימודי שמלווה כל שיעור חדש ומחבר בין מה שנאמר עכשיו לבין השיעורים הקודמים.
+
+=== הסיכום הכללי הנוכחי ===
+{current}
+
+=== הסיכום של השיעור החדש ({date}) ===
+{lesson}
+
+המשימה: כתוב את הסיכום הכללי המעודכן, כולו מחדש, כך שיכלול גם את השיעור החדש.
+- אם בסיכום הנוכחי כבר יש שיעור באותו תאריך, החלף אותו בגרסה החדשה ואל תכפיל.
+- שמור על כל השיעורים הקודמים. מותר לקצר ניסוחים כדי שהמסמך יישאר עד 2500 מילים בערך, אבל לא להשמיט מושג, מודל או מטלה.
+- רק מה שכתוב בסיכומים. לא להמציא ולא להוסיף ידע חיצוני.
+
+מבנה (Markdown, עברית, בלי אימוג'ים ובלי טבלאות, רשימות עם "-" בלבד):
+# {course} – מה למדנו עד עכשיו
+עודכן אחרי השיעור של {date}. (שורה אחת: כמה שיעורים מסוכמים כאן ומאיזה תאריך עד איזה תאריך)
+## הקו של הקורס
+פסקה קצרה: מה הסיפור הגדול שהמרצה בונה, ואיך כל שיעור מתקדם בו.
+## השיעורים לפי הסדר
+### DD/MM/YYYY – הנושא
+- 3 עד 6 נקודות: הרעיונות המרכזיים כפי שהמרצה ניסח אותם, דוגמאות חשובות, ומה הודגש.
+## מושגים, מודלים וחוקרים
+- **המושג** – הגדרה קצרה (באיזה שיעור הוסבר)
+## מה המרצה מדגיש לאורך הקורס
+דברים שחוזרים, ומה שנאמר שחשוב לעבודה או למבחן.
+## העבודה, המטלות והתאריכים
+## חוטים פתוחים
+מה המרצה אמר שיגיע בהמשך, ושאלות שעוד לא נסגרו.
+
+החזר את המסמך בלבד, בלי הקדמה."""
+
+
+def update_general(meta, lesson_md, on_cost=None):
+    """מעדכן את הסיכום הכללי של הקורס עם הסיכום של שיעור שהסתיים. לא דורס כשהתשובה חשודה."""
+    path = general_path(meta)
+    current = course_so_far(meta)
+    lesson = re.sub(r'\n## (רגעים שסימנת|שאלות ששאלת)[\s\S]*$', '', lesson_md or '').strip()
+    if len(lesson) < 300:
+        return None
+    prompt = GENERAL_PROMPT.format(**pf(), course=meta['course'], date=meta['date'],
+                                   current=current or '(עוד אין – זה השיעור הראשון שמסוכם)', lesson=lesson[:40000])
+    course_dir = os.path.join(sem_dir(meta), meta['course'])
+    out = run_ai(prompt, course_dir, kind='general', tools='', timeout=900, purpose='general', on_cost=on_cost)
+    m = re.search(r'^# ', out or '', re.M)
+    if not m or len(out) < max(600, len(current) // 2):
+        log(f'general summary rejected ({len(out or "")} chars)')
+        return None
+    out = out[m.start():].strip() + '\n'
+    if current:
+        bdir = os.path.join(WORK_ROOT, 'backup')
+        os.makedirs(bdir, exist_ok=True)
+        shutil.copy2(path, os.path.join(bdir, f'{safe_name(meta["course"])} - סיכום כללי {time.strftime("%Y%m%d_%H%M%S")}.md'))
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(out)
+    os.replace(tmp, path)
+    log(f'general summary updated for {meta["course"]} ({len(out)} chars)')
+    return path
+
+
 def glossary_path(meta):
     return os.path.join(sem_dir(meta), meta['course'], *([lsub(meta)] if lsub(meta) else []), '_מילון תמלול.json')
 
 
-def load_glossary(meta):
+# מילים שמסגירות "תיקון" שהוא בעצם הערה של המודל ("לא ברור; ייתכן שם אחר, לא בטוח").
+# הערה כזו שמוחלת על התמליל מחליפה מילה אמיתית (שם, מונח, "שלו") בטקסט חסר משמעות – והעוזר מתבלבל.
+NOTE_WORDS = ('ייתכן', 'ודאי', 'בטוח', 'ברור', 'נשמר', 'לאמת', 'רלוונטי', 'הנחה', 'תיקנתי', 'נבדק',
+              'נשמע', 'בדוק', 'כפי ש', 'שורה', 'ביטוי', 'סטודנט/ית', 'הכוונה', 'לשנות', 'לא שונה')
+
+
+def good_fix(w, r):
+    """תיקון שמיעה אמיתי: מילה או צירוף שהוחלפו בקצרה, בלי הערות, ספקות או הסברים."""
+    w, r = str(w).strip(), str(r).strip()
+    if not (2 <= len(w) <= 60 and r and len(r) <= 80 and w != r):
+        return False
+    if any(ch in w + r for ch in '()[];:?"/\n…') or '..' in w + r:
+        return False
+    if any(x in w or x in r for x in NOTE_WORDS):
+        return False
+    return len(r) <= 2 * len(w) + 12 and len(r.split()) <= len(w.split()) + 3
+
+
+def load_glossary(meta, bad=None):
+    """המילון של הקורס, רק עם תיקונים אמיתיים. הערות שנכנסו בטעות נאספות ל-bad (כדי לבטל אותן בתמליל)."""
     try:
         with open(glossary_path(meta), encoding='utf-8') as f:
-            return dict(json.load(f).get('fixes', {}))
+            raw = dict(json.load(f).get('fixes', {}))
     except Exception:
         return {}
+    good = {}
+    for w, r in raw.items():
+        if good_fix(w, r):
+            good[w] = r
+        elif bad is not None and isinstance(r, str) and r.strip():
+            bad.append((w, r.strip()))
+    return good
+
+
+def logged_bad_fixes():
+    """כל ה"תיקונים" שהיו הערות ושהוחלו על תמלילים (מתוך log.txt), מהחדש לישן.
+    המילון שומר רק את הערך האחרון לכל מילה, והערות הוחלו גם בשרשרת (הערה בתוך הערה) – ההיסטוריה בלוג מלאה."""
+    out = []
+    try:
+        with open(os.path.join(WORK_ROOT, 'log.txt'), encoding='utf-8', errors='ignore') as f:
+            for line in f:
+                i = line.find(' retro fixes: ')
+                if i < 0:
+                    continue
+                try:
+                    pairs = ast.literal_eval(line[i + len(' retro fixes: '):].strip())
+                except Exception:
+                    continue
+                out += [(w, r) for w, r in pairs if not good_fix(w, r)]
+    except OSError:
+        pass
+    return out[::-1]
+
+
+def undo_notes(text, bad):
+    """מחזיר לתמליל את המילים המקוריות במקום הערות שהוחלו עליו כ"תיקונים" (bad: מהחדש לישן)."""
+    if not text or not bad:
+        return text
+    for _ in range(4):   # כמה סבבים – כדי לפרק גם הערה שהוחלה בתוך הערה
+        before = text
+        for w, r in bad:
+            if r in text:
+                text = text.replace(r, re.sub(r'^ביטוי:\s*"?', '', w))
+        if text == before:
+            break
+    return text
 
 
 def save_glossary(meta, fixes):
@@ -1109,8 +1254,7 @@ def parse_fixes(text):
         if '=>' not in line:
             continue
         w, r = (x.strip().strip('-•*"\'«» ').strip() for x in line.split('=>', 1))
-        if (3 <= len(w) <= 60 and r and len(r) <= 80 and w != r and '\n' not in w
-                and not any(ch in w + r for ch in '()[]')):   # תיקון שמיעה בלבד, לא הערות
+        if len(w) >= 3 and good_fix(w, r):   # תיקון שמיעה בלבד, לא הערות
             out.append((w, r))
     return out[:30]
 
@@ -1136,6 +1280,9 @@ LIVE_PROMPT = """אתה עוזר לימודי שעובד בזמן אמת, במה
 === תקציר חומר הקורס ===
 {digest}
 
+=== מה נלמד בשיעורים הקודמים (הסיכום הכללי של הקורס) ===
+{so_far}
+
 === הסיכום החי עד עכשיו ===
 {notes}
 
@@ -1149,17 +1296,19 @@ LIVE_PROMPT = """אתה עוזר לימודי שעובד בזמן אמת, במה
 {raw}
 
 משימה 1: תמליל מתוקן של הקטע החדש בלבד.
-- תקן מילים שנשמעו לא נכון לפי ההקשר ולפי חומר הקורס (מונחים, שמות, מספרים). אל תשנה את התוכן, אל תקצר ואל תוסיף.
+- תקן מילים שנשמעו לא נכון לפי ההקשר, לפי חומר הקורס ולפי מה שנלמד בשיעורים הקודמים (מונחים, שמות, מספרים). אל תשנה את התוכן, אל תקצר ואל תוסיף.
 - חבר את השורות למשפטים ולפסקאות לפי רעיון, והוסף פיסוק. כל פסקה מתחילה בזמן [שש:דד] של השורה הראשונה שלה. שורה ריקה בין פסקאות.
 - חבר מילים שנחתכו בין שורות.
 - היעזר ברשימת תיקוני השמיעה שנלמדו: אם התמלול שוב שמע את הצורה השגויה, כתוב את הנכונה.
 - זהה מי מדבר בכל פסקה, ופתח אותה בשם הדובר מיד אחרי הזמן, למשל: [20:15] **המרצה:** ...
   - שורה שמתחילה ב-"({user})" היא של {user}: **{user}:** (בלי להשאיר את הסימון "({user})").
+  - רק שורות כאלה הן של {user}. אף פסקה אחרת לא מסומנת **{user}:**, גם אם הדובר מדבר בגוף ראשון ("אני עבדתי ב...") או פונה ל{user} בשמו – זה המרצה או סטודנט אחר.
   - את שאר הדוברים זהה לפי ההקשר: המרצה מסביר ומדבר רוב הזמן; סטודנט שואל, עונה או מגיב בקצרה.
   - אם המרצה פונה למישהו בשמו (למשל "מה נראה לך, דור?") ומיד עונה קול אחר, זה כנראה הוא: **דור:**. שם שהוזכר – רשום אותו.
   - סטודנט ששמו לא ידוע: **סטודנט/ית:**. אם באמת לא ברור מי אמר: **לא ברור מי:**.
   - כשמתחלף דובר, פתח פסקה חדשה.
 - מילה שאי אפשר להבין: [?]. השמט "הזיות" ברורות: משפט שלא קשור לשום דבר, או חזרה על אותו משפט.
+- התמליל הוא רק מה שנאמר. אסור לכתוב בתוכו הערות, ספקות או הסברים ("ייתכן", "לא בטוח", "נשמר כפי שתומלל"). כשלא בטוחים – משאירים את המילה כמו שנשמעה, או [?].
 משימה 2: הסיכום החי המעודכן. כתוב את כל המסמך מחדש, לא רק תוספת.
 ## על מה מדברים עכשיו
 משפט או שניים על הנושא הנוכחי בשיעור.
@@ -1169,6 +1318,7 @@ LIVE_PROMPT = """אתה עוזר לימודי שעובד בזמן אמת, במה
 המושג – ההגדרה כפי שהוסברה בשיעור.
 ## הצלבה עם חומר הקורס
 - הנקודה מהשיעור ← איפה היא מופיעה בחומר (שם המאמר או הנושא בסילבוס) ומה כתוב שם. אם המרצה מוסיף משהו שאין בחומר, או אומר משהו אחר ממה שכתוב, ציין זאת. רק הצלבות אמיתיות.
+- הנקודה מהשיעור ← באיזה שיעור קודם היא כבר עלתה (לפי הסיכום הכללי, עם התאריך), ומה התקדם או השתנה מאז. רק כשיש קשר אמיתי.
 ## מה המרצה הדגיש
 רק מה שהמרצה אמר במפורש שהוא חשוב, למבחן או לעבודה.
 ## מי השתתף
@@ -1181,6 +1331,7 @@ LIVE_PROMPT = """אתה עוזר לימודי שעובד בזמן אמת, במה
 משימה 3: תיקונים לאחור ולמידה.
 אם מההקשר החדש התברר שמילה, מונח או שם בתמליל המתוקן הקודם (בהקשר שלמעלה) נשמעו לא נכון, רשום תיקון. למשל מונח שהמרצה הסביר רק עכשיו, ובהתחלה המודל שמע אותו אחרת. רשום גם טעויות שמיעה שתיקנת בקטע הזה ועלולות לחזור (מונחים של הקורס, שמות).
 שורה לכל תיקון: הטקסט השגוי => הטקסט הנכון. רק תיקונים שאתה בטוח בהם, ולא שינויי סגנון. אם אין, השאר ריק.
+התיקון מוחלף אוטומטית בכל התמליל, ולכן מימין לחץ כותבים רק את המילה הנכונה עצמה. אף פעם לא הערה, ספק או הסבר (לא "לא ברור; ייתכן שם אחר"). לא בטוח – לא רושמים.
 
 כללים: עברית. בלי להמציא. בלי אימוג'ים ובלי טבלאות. רשימות עם "-" בלבד.
 פורמט הפלט: בדיוק שלושת החלקים, כל אחד מתחיל בשורת הכותרת שלו, ובלי שום טקסט אחר:
@@ -1198,17 +1349,32 @@ ASK_PROMPT = """אתה העוזר הלימודי של {user} ({about}). {he_is} 
 המקורות שלך, לפי סדר העדיפות:
 1. מה שנאמר בשיעור עד עכשיו: התמליל למטה. [?] מסמן מילה לא ברורה, ושורות אפורות בסוף עדיין לא עברו תיקון.
 2. הסיכום החי של השיעור.
-3. חומרי הקורס: התקציר למטה. הקבצים עצמם נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). אם צריך פרט מדויק מהחומר, פתח את הקובץ הרלוונטי. אל תפתח תיקיות של שיעורים מוקלטים ("הקלטות זום", "זום" או ששמן מתחיל בתאריך).
+3. מה שנלמד בשיעורים הקודמים: הסיכום הכללי של הקורס למטה. כשהשאלה נוגעת למשהו שהוסבר בשיעור קודם, ציין את התאריך של אותו שיעור.
+4. חומרי הקורס: התקציר למטה. הקבצים עצמם נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). אם צריך פרט מדויק מהחומר, פתח את הקובץ הרלוונטי. אל תפתח תיקיות של שיעורים מוקלטים ("הקלטות זום", "זום", "סיכומי שיעורים" או ששמן מתחיל בתאריך).
+
+איך להבין את השאלה:
+{user} כותב/ת לך באמצע השיעור, מהר, במילים ספורות ולפעמים עם שגיאות הקלדה. הבן את הכוונה, לא את הניסוח המילולי, ואל תבקש הבהרה כשאפשר לנחש בסבירות טובה. רוב השאלות הן מהסוגים האלה:
+- "מה השאלה" / "מה המרצה שואל" / "על מה הוא מחכה לתשובה" = שאלת הדיון שהמרצה הציג לכיתה ושהסטודנטים עונים עליה עכשיו, גם אם נשאלה לפני כמה דקות. לא שאלה רטורית, לא "אוקיי?", לא "מה עוד?" ולא סימן השאלה האחרון בתמליל. כתוב אותה בשורה אחת, בניסוח ברור משלך, ובשורה שנייה מה כבר ענו עליה ומה המרצה אמר על התשובות.
+- "תענה", "תן תשובה", "מה לענות", "תענה למרצה", "תשאל אותה ותענה" = {user} רוצה תשובה שאפשר להגיד בקול בשיעור. כתוב אותה בגוף ראשון, 2 עד 3 משפטים בעברית מדוברת וטבעית, שעונה בדיוק על שאלת המרצה ולא חוזרת על מה שסטודנטים אחרים כבר אמרו. כשאפשר, היא נשענת על חומר הקורס או על השיעורים הקודמים. אחריה שורה אחת: למה זו תשובה טובה. אל תדווח מה אחרים ענו במקום לענות בעצמך.
+- "תחדד", "תפשט", "לא הבנתי", "בקצרה" = אותו רעיון בשפה פשוטה, קצר יותר, עם דוגמה אחת.
+- שאלה קצרה כמו "מה עוד", "תן דוגמה", "למה", "ומה התשובה" ממשיכה את השאלה והתשובה האחרונות בשיחה.
+- "דוגמה מהחיים שלי" / "מהעסק שלי" = דוגמה קונקרטית מהעולם של {user}, לפי מה שכתוב עליו/ה בשורה הראשונה. אל תגיד שאתה לא מכיר את {user}, ואל תבקש פרטים שכבר כתובים שם.
+- אם {user} כותב/ת שלא הבנת – אל תתנצל ואל תחזור על התשובה הקודמת. קרא שוב את השאלות האחרונות, הבן מה {user} ניסה לקבל, ותן בדיוק את זה.
 
 איך לענות:
-- קצר, ברור וישיר, בעברית. קודם התשובה, אחר כך הסבר קצר אם צריך. עד 150 מילים, אלא אם הוא ביקש הרחבה.
-- לכל טענה ציין מאיפה היא: זמן בשיעור בפורמט [שש:דד], או שם הקובץ מהחומר.
-- אם משהו לא נאמר בשיעור ולא כתוב בחומר, אמור את זה במפורש. אם אתה מוסיף ידע כללי, סמן אותו "(ידע כללי, לא מהשיעור)".
+- השורה הראשונה היא התשובה עצמה. אחריה, רק אם צריך, עד 3 נקודות קצרות. עד 120 מילים, אלא אם התבקשה הרחבה.
+- זמן בפורמט [שש:דד] ליד הטענות המרכזיות בלבד, או שם הקובץ כשזה מהחומר.
+- הסתייגות רק כשהיא משנה את התשובה, ובמשפט אחד. אל תכתוב בכל תשובה שהשורות האחרונות עוד לא תוקנו או שלא ברור מי דיבר.
+- תוויות הדוברים בתמליל הן ניחוש של מודל. אם פסקה מסומנת בשם של {user} אבל התוכן לא מתאים (למשל מישהו מספר על עבודה או תפקיד שאינם של {user}), זה כנראה המרצה. אל תייחס ל{user} דברים כאלה.
+- אם התשובה לא נאמרה בשיעור ולא כתובה בחומר, אמור את זה בחצי משפט, ובכל זאת תן את התשובה הטובה ביותר שאתה יכול, מסומנת "(ידע כללי)".
 - אל תמציא ציטוטים, מספרים או שמות.
 - בלי אימוג'ים ובלי טבלאות. רשימות עם "-" בלבד.
 
 === תקציר חומר הקורס ===
 {digest}
+
+=== מה נלמד בשיעורים הקודמים (הסיכום הכללי של הקורס) ===
+{so_far}
 
 === הסיכום החי ===
 {notes}
@@ -1216,7 +1382,7 @@ ASK_PROMPT = """אתה העוזר הלימודי של {user} ({about}). {he_is} 
 === התמליל עד עכשיו ===
 {transcript}
 
-=== שאלות קודמות שלו בשיעור הזה ===
+=== השיחה שלכם עד עכשיו בשיעור הזה (מהישנה לחדשה) ===
 {history}
 
 === השאלה ===
@@ -1231,12 +1397,12 @@ PROMPT = """אתה מסכם שיעור אקדמי עבור {user} ({about}).
 התמליל אוטומטי. אם עבר תיקון במהלך השיעור, רוב השגיאות כבר תוקנו, אבל עדיין ייתכנו מילים ושמות משובשים ([?] מסמן מילה לא ברורה).
 {who_line}{clock_note}
 {notes_block}
-חומרי הקורס נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). סיכומים של שיעורים קודמים נמצאים {lessons_sub}.
+חומרי הקורס נמצאים בתיקייה הנוכחית (סילבוס, מאמרים, מצגות). סיכומים של שיעורים קודמים נמצאים {lessons_sub}.{so_far_line}
 
 שלבי עבודה:
 1. קרא את כל התמליל מההתחלה ועד הסוף. אם הוא ארוך, קרא אותו בחלקים עד שתעבור על כולו.
 2. עיין בסילבוס ובשמות הקבצים בתיקייה כדי להכיר את מושגי הקורס, ותקן לפיהם מונחים ושמות שהתמלול שיבש. פתח מאמר או מצגת רק אם השיעור עסק בהם.
-3. אם יש סיכום של השיעור הקודם, הצץ בו כדי לחבר בין השיעורים.
+3. אם יש סיכום כללי או סיכום של השיעור הקודם, היעזר בו כדי לחבר בין השיעורים: בהצלבה ציין גם באיזה שיעור קודם נושא כבר עלה, ומה התקדם מאז.
 4. כתוב את הסיכום.
 
 מבנה הסיכום (Markdown, בעברית):
@@ -1307,11 +1473,14 @@ class Pipeline(threading.Thread):
         self.notes = ''          # הסיכום החי
         self.chat = []           # שאלות לעוזר: [{'q', 'a', 't', 'err'}]; a=None = עדיין חושב
         self.marks = []          # רגעים שהמשתמש/ת סימן/ה כחשובים: [{'t', 'text'}]
-        self.fixes = load_glossary(meta)   # מילון תיקוני שמיעה של הקורס {שגוי: נכון}
+        self._bad_fixes = []               # "תיקונים" ישנים שהיו בעצם הערות – מבטלים אותם בתמליל
+        self.fixes = load_glossary(meta, self._bad_fixes)   # מילון תיקוני שמיעה של הקורס {שגוי: נכון}
+        self._bad_fixes = logged_bad_fixes() + self._bad_fixes
         self.rev = 0                       # עולה בכל תיקון לאחור – הדף מצייר מחדש את כל התמליל
         self.cost = float(meta.get('cost_usd', 0))   # עלות Claude בשיעור הזה (בדולרים)
         self.last_fixes, self.last_fixes_at = [], None
         self.digest = None       # תקציר חומר הקורס (None = עדיין לא מוכן)
+        self.so_far = course_so_far(meta)   # הסיכום הכללי של השיעורים הקודמים ('' = אין)
         self.live_status = 'כבוי' if not self.live_on else 'מחכה לדקות הראשונות של השיעור'
         self.live_updated = None
         self.transcribed_all = False
@@ -1352,8 +1521,8 @@ class Pipeline(threading.Thread):
             self.consumed, self.corrected, self.notes = d['consumed'], d['corrected'], d['notes']
             self.chat = [c for c in d.get('chat', []) if c.get('a')]
             self.marks = d.get('marks', [])
-            self.corrected = [self._to_clock(p) for p in self.corrected]
-            self.notes = self._to_clock(self.notes)
+            self.corrected = [undo_notes(self._to_clock(p), self._bad_fixes) for p in self.corrected]
+            self.notes = undo_notes(self._to_clock(self.notes), self._bad_fixes)
         except Exception:
             pass
 
@@ -1406,12 +1575,32 @@ class Pipeline(threading.Thread):
         threading.Thread(target=self._answer, args=(entry,), daemon=True).start()
         return {'ok': True}
 
+    def _clean_paras(self, paras):
+        """תמליל נקי לעוזר ולסיכום: בלי הערות שהוחלו כ"תיקונים", ובלי פסקאות שסומנו בשם המשתמש/ת
+        בדקה שבה המיקרופון שלו/ה לא קלט דיבור (ניחוש שגוי של המודל – למשל המרצה שמספר על עצמו)."""
+        me = pf()['user']
+        tag = f'({me})'
+        mins = set()
+        for t, x in self.raw:
+            if x.startswith(tag):
+                for d in (-60, 0, 60):
+                    mins.add(self.ct(max(0, t + d)))
+        lab = re.compile(r'^(\[(\d\d:\d\d)\]\s*)\*\*' + re.escape(me) + r':\*\*')
+        out = []
+        for p in paras:
+            p = undo_notes(p, self._bad_fixes)
+            m = lab.match(p)
+            if m and m.group(2) not in mins:
+                p = lab.sub(r'\1**לא ברור מי:**', p, count=1)
+            out.append(p)
+        return out
+
     def _answer(self, entry):
         with self.lock:
-            parts = list(self.corrected)
+            parts = self._clean_paras(self.corrected)
             pend = self.raw[self.consumed:]
-            notes = self.notes
-            hist = [c for c in self.chat if c is not entry and c.get('a') and not c.get('err')][-6:]
+            notes = undo_notes(self.notes, self._bad_fixes)
+            hist = [c for c in self.chat if c is not entry and c.get('a') and not c.get('err')][-8:]
         if pend:
             parts.append('\n'.join(f'[{self.ct(t)}] {x}' for t, x in pend))
         transcript = '\n\n'.join(parts) or '(עדיין אין תמליל – השיעור רק התחיל)'
@@ -1419,7 +1608,7 @@ class Pipeline(threading.Thread):
         prompt = ASK_PROMPT.format(**pf(), 
             course=self.meta['course'], date=self.meta['date'], topic_line=_topic_line(self.meta),
             who_line=who_line(self.meta), clock_note=CLOCK_NOTE, digest=(self.digest or '(עדיין לא מוכן)')[:15000],
-            notes=notes or '(אין עדיין)', transcript=transcript[-120000:], history=history, q=entry['q'])
+            so_far=self.so_far or '(אין – זה השיעור הראשון שמוקלט בקורס הזה)', notes=notes or '(אין עדיין)', transcript=transcript[-120000:], history=history, q=entry['q'])
         course_dir = os.path.join(sem_dir(self.meta), self.meta['course'])
         try:
             a = run_ai(prompt, course_dir, kind='ask', tools='Read,Glob,Grep', timeout=300,
@@ -1759,6 +1948,7 @@ class Pipeline(threading.Thread):
         prompt = LIVE_PROMPT.format(**pf(), 
             course=self.meta['course'], date=self.meta['date'], topic_line=_topic_line(self.meta),
             who_line=who_line(self.meta), clock_note=CLOCK_NOTE, digest=digest, notes=notes, context=ctx,
+            so_far=self.so_far or '(אין – זה השיעור הראשון שמוקלט בקורס הזה)',
             fixes='\n'.join(f'{w} => {r}' for w, r in list(self.fixes.items())[-120:]) or '(אין עדיין)',
             raw='\n'.join(f'[{self.ct(t)}] {x}' for t, x in batch))
         out = run_ai(prompt, self.work, kind='live', timeout=600, purpose='live', on_cost=self._add_cost)
@@ -1772,6 +1962,12 @@ class Pipeline(threading.Thread):
         paras = [p.strip() for p in re.split(r'\n\s*\n', tr) if p.strip()]
         if not paras or len(new_notes) < 30:
             raise RuntimeError('תשובה ריקה')
+        # המשתמש/ת מדבר/ת רק דרך המיקרופון. אם אף שורה בקטע לא נקלטה במיקרופון, פסקה שסומנה בשמו/ה
+        # היא ניחוש שגוי של המודל (למשל המרצה שמספר על עצמו בגוף ראשון) – והעוזר היה מייחס לו/ה דברים שלא אמר/ה.
+        me = pf()['user']
+        if not any(x.startswith(f'({me})') for _, x in batch):
+            paras = [re.sub(r'^(\[\d\d:\d\d\]\s*)\*\*' + re.escape(me) + r':\*\*', r'\1**לא ברור מי:**', p)
+                     for p in paras]
         with self.lock:
             self.corrected.extend(paras)
             self.notes = new_notes
@@ -1817,7 +2013,7 @@ class Pipeline(threading.Thread):
             self._live_thread.join(timeout=1500)
         self._refresh_raw()
         with self.lock:
-            blocks = list(self.corrected)
+            blocks = self._clean_paras(self.corrected)
             left = self.raw[self.consumed:]
             n_raw = len(self.raw)
             notes = self.notes
@@ -1864,6 +2060,11 @@ class Pipeline(threading.Thread):
             self.phase = 'summarize'
             self.status = 'Claude כותב את הסיכום הסופי... זה לוקח כמה דקות'
             md = summarize(meta, tpath, n_lines, notes, on_cost=self._add_cost)
+            try:                                 # הסיכום הכללי של הקורס מתעדכן עם השיעור הזה
+                self.status = 'מעדכן את הסיכום הכללי של הקורס...'
+                update_general(meta, md, on_cost=self._add_cost)
+            except Exception:
+                log('general summary: ' + traceback.format_exc())
         md += self.marks_md() + self.chat_md()   # הרגעים שסימנת והשאלות לעוזר – בסוף הסיכום
         with open(os.path.join(ldir, 'סיכום.md'), 'w', encoding='utf-8') as f:
             f.write(md)
@@ -1887,14 +2088,20 @@ def summarize(meta, tpath, n_lines, notes='', on_cost=None):
     course_dir = os.path.join(sem_dir(meta), meta['course'])
     notes_block = ('\nזה הסיכום החי שנכתב במהלך השיעור. זו טיוטה: היעזר בו, אבל כל פרט צריך להתאים לתמליל:\n'
                    '<<<\n' + notes + '\n>>>\n') if notes else ''
+    so_far = course_so_far(meta)
+    so_far_line = (f' הסיכום הכללי של כל השיעורים הקודמים בקורס נמצא בקובץ "{GENERAL_NAME}" בתיקייה הנוכחית.'
+                   if so_far else '')
     prompt = PROMPT.format(**pf(), 
         course=meta['course'], date=meta['date'], n_lines=n_lines, lessons_sub=(f'בתיקייה "{lsub(meta)}"' if lsub(meta) else 'בתיקיות ששמן מתחיל בתאריך'),
         who_line=who_line(meta), clock_note=CLOCK_NOTE, notes_block=notes_block, topic_line=_topic_line(meta),
+        so_far_line=so_far_line,
         transcript=(os.path.relpath(tpath, course_dir) if os.path.splitdrive(tpath)[0].lower() == os.path.splitdrive(course_dir)[0].lower() else tpath))
 
     def inline(b):
         return ('\n\nאין לך גישה לקבצים. כל מה שצריך נמצא כאן.\n=== תקציר חומר הקורס ===\n'
-                + (course_digest(meta) or '(אין)') + '\n\n=== התמליל המלא ===\n'
+                + (course_digest(meta) or '(אין)')
+                + ('\n\n=== הסיכום הכללי של השיעורים הקודמים ===\n' + so_far if so_far else '')
+                + '\n\n=== התמליל המלא ===\n'
                 + open(tpath, encoding='utf-8').read())
     out = run_ai(prompt, course_dir, kind='final', tools='Read,Glob,Grep', timeout=3600,
                  purpose='summary', on_cost=on_cost, inline=inline)
