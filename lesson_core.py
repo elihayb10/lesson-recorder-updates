@@ -171,6 +171,13 @@ SUMMARIES_DIR = 'סיכומי שיעורים'                     # סיכומי
 GENERAL_NAME = 'סיכום כללי - מה למדנו עד עכשיו.md'   # הסיכום הכללי של הקורס, בתיקיית הקורס
 # קובצי הוראות והסיכום הכללי – לא חומר קורס (הסיכום הכללי נכנס לעוזר בנפרד, כדי שהתקציר לא ייבנה מחדש בכל שיעור)
 SKIP_FILES = {'claude.md', 'agents.md', 'readme.md', GENERAL_NAME.lower()}
+GENERAL_STEM = GENERAL_NAME.rsplit('.', 1)[0]           # גם ה-PDF או ה-Word של הסיכום הכללי – לא חומר קורס
+
+
+def skip_file(fn):
+    """קבצים שלא נקראים כחומר קורס: הוראות, קבצים זמניים, והסיכום הכללי בכל פורמט
+    (אחרת כל ייצוא שלו ל-PDF בונה מחדש את תקציר החומר, בכ-70 סנט, ומכניס לתקציר את סיכומי השיעורים)."""
+    return fn.lower() in SKIP_FILES or fn.startswith(('~$', '_', GENERAL_STEM))
 
 
 def skip_dir(d):
@@ -701,7 +708,8 @@ def run_claude(prompt, cwd, model=None, tools=None, timeout=900, purpose='', on_
 API_MODELS = {'live': 'claude-haiku-5-5', 'ask': 'claude-sonnet-5-5', 'digest': 'claude-sonnet-5-5',
               'final': 'claude-opus-5-5', 'general': 'claude-sonnet-5-5'}
 API_EFFORT = {'live': 'low', 'ask': 'medium', 'digest': 'medium', 'final': 'medium', 'general': 'medium'}
-API_MAXTOK = {'live': 8000, 'ask': 4000, 'digest': 8000, 'final': 16000, 'general': 12000}
+# תקרה גבוהה: החשיבה של המודל נספרת בתוכה. ב-16,000 הסיכום הסופי נחתך באמצע (15/12). משלמים רק על מה שנכתב בפועל.
+API_MAXTOK = {'live': 8000, 'ask': 6000, 'digest': 16000, 'final': 40000, 'general': 32000}
 API_PRICES = {'claude-haiku-5-5': (0.10, 0.50), 'claude-sonnet-5-5': (2.0, 10.0), 'claude-opus-5-5': (4.0, 20.0)}
 CACHE_SPLIT = '=== הסיכום החי'      # מה שלפני הסימן הזה (הנחיות + תקציר החומר) קבוע לאורך השיעור ונשמר במטמון
 _API_DOWN = {'t': 0, 'why': ''}
@@ -753,16 +761,21 @@ def run_api(prompt, kind='live', purpose='', on_cost=None, docs=None, timeout=60
               messages=[{'role': 'user', 'content': list(docs or []) + [{'type': 'text', 'text': rest}]}],
               output_config={'effort': API_EFFORT[kind]})
     with_fallback = 'haiku' not in model     # אם המודל מסרב – השרת מריץ לבד מודל חלופי (לא קיים ב-Haiku)
+
+    def send(api, **extra):
+        # בהזרמה: תשובות ארוכות (סיכום סופי) לא נחסמות בגבול של 10 דקות לבקשה רגילה
+        with api.stream(**extra, **kw) as s:
+            return s.get_final_message()
     try:
         try:
             if with_fallback:
-                resp = client.beta.messages.create(betas=['server-side-fallback-2026-07-01'], fallbacks='default', **kw)
+                resp = send(client.beta.messages, betas=['server-side-fallback-2026-07-01'], fallbacks='default')
             else:
-                resp = client.messages.create(**kw)
+                resp = send(client.messages)
         except anthropic.BadRequestError as e:
             if not with_fallback or 'credit balance' in str(e).lower():
                 raise
-            resp = client.messages.create(**kw)
+            resp = send(client.messages)
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
         _api_down('המפתח לא תקין')
         raise RuntimeError(f'Claude API: המפתח נדחה ({e.status_code})')
@@ -781,6 +794,7 @@ def run_api(prompt, kind='live', purpose='', on_cost=None, docs=None, timeout=60
     out = ''.join(b.text for b in resp.content if b.type == 'text').strip()
     if not out:
         raise RuntimeError('Claude החזיר תשובה ריקה')
+    truncated = resp.stop_reason == 'max_tokens'   # נחתך באמצע – גם החשיבה של המודל נספרת בתקרה
     u = resp.usage
     cw, cr = (u.cache_creation_input_tokens or 0), (u.cache_read_input_tokens or 0)
     pin, pout = API_PRICES.get(resp.model, API_PRICES.get(model, (4.0, 20.0)))
@@ -796,6 +810,10 @@ def run_api(prompt, kind='live', purpose='', on_cost=None, docs=None, timeout=60
     _SPEND['v'] += cost
     if on_cost:
         on_cost(cost)
+    if truncated and kind in ('final', 'general', 'digest'):
+        # מסמך חתוך לא נשמר: עדיף שהמנוע הבא ינסה, מאשר סיכום בלי חצי מהפרקים
+        log(f'api truncated at max_tokens ({kind}, {u.output_tokens} tokens)')
+        raise RuntimeError('Claude API: התשובה נחתכה באמצע')
     return out
 
 
@@ -810,7 +828,7 @@ def course_blocks(course_dir, max_bytes=8_000_000, max_files=8):
             p = os.path.join(root, fn)
             ext = fn.lower().rsplit('.', 1)[-1]
             rel = os.path.relpath(p, course_dir)
-            if fn.lower() in SKIP_FILES or fn.startswith(('~$', '_')):
+            if skip_file(fn):
                 continue
             try:
                 if ext == 'pdf':
@@ -992,7 +1010,7 @@ def course_texts(course_dir, limit=60000):
             p = os.path.join(root, fn)
             ext = fn.lower().rsplit('.', 1)[-1]
             txt = ''
-            if fn.lower() in SKIP_FILES or fn.startswith(('~$', '_')):
+            if skip_file(fn):
                 continue
             try:
                 if ext == 'pdf':
@@ -1038,7 +1056,7 @@ def _course_sig(course_dir):
     for root, dirs, files in os.walk(course_dir):
         dirs[:] = [d for d in dirs if not skip_dir(d)]
         for fn in files:
-            if fn.startswith(('_', '~$')) or fn.lower() in SKIP_FILES:
+            if skip_file(fn):
                 continue
             p = os.path.join(root, fn)
             try:
@@ -1147,7 +1165,7 @@ def update_general(meta, lesson_md, on_cost=None):
     course_dir = os.path.join(sem_dir(meta), meta['course'])
     out = run_ai(prompt, course_dir, kind='general', tools='', timeout=900, purpose='general', on_cost=on_cost)
     m = re.search(r'^# ', out or '', re.M)
-    if not m or len(out) < max(600, len(current) // 2):
+    if not m or len(out) < max(600, len(current) // 2) or '## חוטים פתוחים' not in out:   # חסר הפרק האחרון = נחתך
         log(f'general summary rejected ({len(out or "")} chars)')
         return None
     out = out[m.start():].strip() + '\n'
